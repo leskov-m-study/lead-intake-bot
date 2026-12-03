@@ -1,0 +1,51 @@
+[project]
+name = "lead-intake-bot"
+version = "0.1.0"
+description = "Telegram intake bot for web-service leads"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "aiogram>=3.20,<4",
+    "aiosqlite>=0.21,<1",
+    "python-dotenv>=1,<2",
+]
+
+[project.optional-dependencies]
+asr = [
+    "faster-whisper==1.2.1",
+    "gigaam @ https://github.com/salute-developers/GigaAM/archive/7447938d791c4f3e643386ee22c33777004293a5.tar.gz",
+    "huggingface-hub==0.36.2",
+    "numpy>=2,<2.4",
+    "silero-vad==6.2.3",
+    "torch==2.10.0",
+    "torchaudio==2.10.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchaudio = { index = "pytorch-cpu" }
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.ruff]
+line-length = 88
+src = ["src"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
