@@ -1,9 +1,13 @@
+import logging
+
 from aiogram import Dispatcher, F
-from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.enums import ChatType
+from aiogram.filters import Command, CommandObject, ExceptionTypeFilter
+from aiogram.types import ErrorEvent, Message
 
 from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
+from lead_intake.application.storage_errors import LeadSaveError
 from lead_intake.application.transcription_errors import (
     SpeechRecognitionRejected,
     SpeechRecognitionUnavailable,
@@ -12,6 +16,8 @@ from lead_intake.application.use_cases.change_lead_status import ChangeLeadStatu
 from lead_intake.application.use_cases.list_leads import ListLeads
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
 from lead_intake.domain.lead import Category, MessageKind, Status
+
+logger = logging.getLogger(__name__)
 
 CATEGORY_LABELS = {
     Category.DESIGN: "дизайн",
@@ -37,6 +43,14 @@ def create_dispatcher(
 ) -> Dispatcher:
     dispatcher = Dispatcher()
 
+    @dispatcher.errors(
+        ExceptionTypeFilter(LeadSaveError),
+        F.update.message.as_("message"),
+    )
+    async def lead_save_failed(event: ErrorEvent, message: Message) -> None:
+        logger.error("Could not save lead", exc_info=event.exception)
+        await message.answer("Не удалось подтвердить приём заявки. Попробуйте позже.")
+
     @dispatcher.message(Command("start"))
     async def start(message: Message) -> None:
         await message.answer(REQUEST_EXAMPLES)
@@ -53,6 +67,9 @@ def create_dispatcher(
     async def leads(message: Message) -> None:
         if message.from_user.id not in admins:
             await message.answer("Команда доступна только администратору.")
+            return
+        if message.chat.type != ChatType.PRIVATE:
+            await message.answer("Список заявок доступен в личном чате с ботом.")
             return
         items = await list_leads.execute()
         if not items:
@@ -71,6 +88,9 @@ def create_dispatcher(
         parts = (command.args or "").split()
         try:
             lead_id, value = parts
+            lead_id = lead_id.removeprefix("#")
+            if not lead_id:
+                raise ValueError("Missing lead ID")
             updated = await change_lead_status.execute(lead_id, Status(value))
         except (ValueError, TypeError):
             updated = None
@@ -114,10 +134,17 @@ def create_dispatcher(
                 )
             )
         except SpeechRecognitionUnavailable:
-            await message.answer("Распознавание временно недоступно. Попробуйте позже.")
+            logger.exception("Speech recognition failed")
+            await message.answer(
+                "Распознавание временно недоступно. Можно отправить заявку текстом."
+            )
             return
         except SpeechRecognitionRejected as error:
             answers = {
+                "unreadable_audio": (
+                    "Не удалось прочитать аудио. Запишите голосовое заново."
+                ),
+                "too_long": "Голосовое должно быть не длиннее 5 минут.",
                 "no_speech": "Не удалось найти речь в голосовом сообщении.",
                 "speech_too_short": (
                     "Запись слишком короткая. Попробуйте записать фразу длиннее."

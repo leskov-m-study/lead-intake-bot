@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from pathlib import Path
 
 from lead_intake.adapters.classification.keyword import KeywordClassifier
 from lead_intake.application.ports import Transcriber
@@ -7,10 +6,7 @@ from lead_intake.application.use_cases.change_lead_status import ChangeLeadStatu
 from lead_intake.application.use_cases.list_leads import ListLeads
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
 from lead_intake.config import Settings
-from lead_intake.infrastructure.persistence.sqlite import (
-    SqliteUnitOfWork,
-    initialize_database,
-)
+from lead_intake.infrastructure.persistence.postgres import PostgresUnitOfWork
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,11 +20,8 @@ async def build_application(
     settings: Settings,
     transcriber: Transcriber,
 ) -> Application:
-    Path(settings.database_path).parent.mkdir(parents=True, exist_ok=True)
-    await initialize_database(settings.database_path)
-
-    def uow_factory() -> SqliteUnitOfWork:
-        return SqliteUnitOfWork(settings.database_path)
+    def uow_factory() -> PostgresUnitOfWork:
+        return PostgresUnitOfWork(settings.database_url)
 
     classifier = KeywordClassifier()
     return Application(

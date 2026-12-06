@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+
+{% block title %}Заявки{% endblock %}
+
+{% block content %}
+<div class="workspace">
+  <aside class="sidebar">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>Lead Desk</span>
+    </a>
+    <nav aria-label="Разделы">
+      <a class="nav-link" href="/" aria-current="page">
+        <span class="inbox-icon" aria-hidden="true"></span> Заявки
+      </a>
+    </nav>
+    <form class="logout" method="post" action="/logout">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="nav-link" type="submit">Выйти</button>
+    </form>
+  </aside>
+
+  <main class="dashboard">
+    <header class="page-heading">
+      <h1>Заявки</h1>
+      <p>Входящие запросы из Telegram</p>
+    </header>
+
+    <nav class="stats" aria-label="Фильтр по статусу">
+      <a class="stat stat--all" href="{{ '/?' ~ ({'q': query}|urlencode) if query else '/' }}"
+         {% if not selected_status %}aria-current="true"{% endif %}>
+        <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>Все заявки</span>
+        <strong>{{ total }}</strong>
+      </a>
+      {% for status, label in statuses.items() %}
+        <a class="stat status--{{ status.value }}"
+           href="/?{{ {'status': status.value, 'q': query}|urlencode }}"
+           {% if selected_status == status.value %}aria-current="true"{% endif %}>
+          <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>{{ label }}</span>
+          <strong>{{ counts[status] }}</strong>
+        </a>
+      {% endfor %}
+    </nav>
+
+    {% if result == "saved" %}
+      <p class="notice notice--success" role="status">Заявка обновлена.</p>
+    {% elif result == "conflict" %}
+      <p class="notice notice--warning" role="status">Заявка уже изменилась. Проверьте текущие данные и повторите.</p>
+    {% endif %}
+
+    <section class="queue" aria-labelledby="queue-title">
+      <header class="queue-header">
+        <div class="queue-title">
+          <h2 id="queue-title">Список заявок</h2>
+          <span class="count">{{ leads|length }}</span>
+        </div>
+        <form class="search" method="get" action="/" role="search">
+          {% if selected_status %}<input type="hidden" name="status" value="{{ selected_status }}">{% endif %}
+          <label class="search-field">
+            <span class="search-icon" aria-hidden="true"></span>
+            <span class="sr-only">Поиск по заявкам</span>
+            <input type="search" name="q" value="{{ query }}" placeholder="Текст, контакт или ID">
+          </label>
+          <button class="button button--secondary" type="submit">Найти</button>
+        </form>
+      </header>
+
+      <div class="queue-list">
+        {% for lead in leads %}
+          {% include "lead_card.html" %}
+        {% else %}
+          <div class="empty">
+            <span class="empty-icon" aria-hidden="true"><span class="inbox-icon"></span></span>
+            {% if query or selected_status %}
+              <h3>Заявки не найдены</h3>
+              <p>Попробуйте другой запрос или сбросьте фильтры.</p>
+              <a class="button button--secondary" href="/">Сбросить фильтры</a>
+            {% else %}
+              <h3>Заявок пока нет</h3>
+              <p>Новые сообщения из Telegram появятся здесь.</p>
+            {% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  </main>
+</div>
+{% endblock %}

@@ -24,13 +24,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --extra asr --no-editable
 
 RUN useradd --create-home --uid 10001 app \
-    && mkdir -p /data /home/app/.cache/huggingface /home/app/.cache/torch \
-    && chown -R app:app /data /home/app/.cache
+    && mkdir -p /home/app/.cache/huggingface /home/app/.cache/torch \
+    && chown -R app:app /home/app/.cache
 
 ENV PATH="/app/.venv/bin:$PATH" \
-    DATABASE_PATH=/data/leads.sqlite3 \
     HF_HOME=/home/app/.cache/huggingface \
     TORCH_HOME=/home/app/.cache/torch
+
+COPY alembic.ini ./
 
 USER app
 

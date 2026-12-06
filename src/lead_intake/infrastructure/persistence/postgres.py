@@ -1,0 +1,120 @@
+import asyncpg
+
+from lead_intake.domain.lead import Category, Lead, MessageKind, Status
+
+
+class PostgresLeadRepository:
+    def __init__(self, connection: asyncpg.Connection) -> None:
+        self._connection = connection
+
+    async def add(self, lead: Lead) -> None:
+        await self._connection.execute(
+            """INSERT INTO leads (
+                id, telegram_user_id, username, original_text, message_kind,
+                category, status, created_at, voice_file_id, transcription
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)""",
+            lead.id,
+            lead.telegram_user_id,
+            lead.username,
+            lead.original_text,
+            lead.message_kind.value,
+            lead.category.value,
+            lead.status.value,
+            lead.created_at,
+            lead.voice_file_id,
+            lead.transcription,
+        )
+
+    async def list(self, status: Status | None = None) -> list[Lead]:
+        if status is None:
+            rows = await self._connection.fetch(
+                "SELECT * FROM leads ORDER BY created_at DESC"
+            )
+        else:
+            rows = await self._connection.fetch(
+                "SELECT * FROM leads WHERE status=$1 ORDER BY created_at DESC",
+                status.value,
+            )
+        return [self._lead(row) for row in rows]
+
+    async def update_details(
+        self,
+        lead_id: str,
+        category: Category,
+        status: Status,
+        previous_category: Category,
+        previous_status: Status,
+    ) -> Lead | None:
+        row = await self._connection.fetchrow(
+            """UPDATE leads SET category=$1, status=$2
+            WHERE id=$3 AND category=$4 AND status=$5
+            RETURNING *""",
+            category.value,
+            status.value,
+            lead_id,
+            previous_category.value,
+            previous_status.value,
+        )
+        return self._lead(row) if row else None
+
+    async def set_status(self, lead_id: str, status: Status) -> Lead | None:
+        row = await self._connection.fetchrow(
+            """UPDATE leads SET status=$2
+            WHERE id = (
+                SELECT CASE WHEN count(*) = 1 THEN min(id) END
+                FROM leads WHERE $1 <> '' AND starts_with(id, $1)
+            )
+            RETURNING *""",
+            lead_id,
+            status.value,
+        )
+        return self._lead(row) if row else None
+
+    @staticmethod
+    def _lead(row: asyncpg.Record) -> Lead:
+        return Lead(
+            id=row["id"],
+            telegram_user_id=row["telegram_user_id"],
+            username=row["username"],
+            original_text=row["original_text"],
+            message_kind=MessageKind(row["message_kind"]),
+            category=Category(row["category"]),
+            status=Status(row["status"]),
+            created_at=row["created_at"],
+            voice_file_id=row["voice_file_id"],
+            transcription=row["transcription"],
+        )
+
+
+class PostgresUnitOfWork:
+    def __init__(self, database_url: str | None) -> None:
+        self._database_url = database_url
+        self.leads: PostgresLeadRepository
+        self._transaction_open = False
+
+    async def __aenter__(self) -> "PostgresUnitOfWork":
+        self._connection = await asyncpg.connect(self._database_url, timeout=10)
+        try:
+            self._transaction = self._connection.transaction()
+            await self._transaction.start()
+        except BaseException:
+            await self._connection.close()
+            raise
+        self._transaction_open = True
+        self.leads = PostgresLeadRepository(self._connection)
+        return self
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        try:
+            await self.rollback()
+        finally:
+            await self._connection.close()
+
+    async def commit(self) -> None:
+        self._transaction_open = False
+        await self._transaction.commit()
+
+    async def rollback(self) -> None:
+        if self._transaction_open:
+            self._transaction_open = False
+            await self._transaction.rollback()
