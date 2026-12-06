@@ -53,13 +53,13 @@ uv sync --extra asr
 uv run --extra asr python -m lead_intake.main
 ```
 
-## Запуск в Docker Compose
+## Запуск через Makefile
 
-Образ включает FFmpeg и устанавливает зависимости через `uv`. Заполните
-`.env`, затем запустите бота:
+Установите GNU Make и Docker с Compose v2. Заполните `.env` и выполните
+команды из корня проекта:
 
 ```bash
-docker compose up --build -d
+make local
 docker compose logs -f bot
 ```
 
