@@ -1,0 +1,42 @@
+{% macro select_options(labels, selected) %}
+  {% for value, label in labels.items() %}
+    <option value="{{ value.value }}"{% if value == selected %} selected{% endif %}>{{ label }}</option>
+  {% endfor %}
+{% endmacro %}
+
+<article class="lead" id="{{ lead.id }}">
+  <header class="lead-header">
+    <div>
+      <div class="lead-id">#{{ lead.id[:8] }}</div>
+      <h3>{{ categories[lead.category] }}</h3>
+    </div>
+    <span class="status status--{{ lead.status.value }}">
+      <span class="status-dot" aria-hidden="true"></span>{{ statuses[lead.status] }}
+    </span>
+  </header>
+  <div class="lead-meta">
+    <span>{% if lead.username %}@{{ lead.username }}{% else %}{{ lead.telegram_user_id }}{% endif %}</span>
+    <span>{{ "Голосовое" if lead.voice_file_id else "Текст" }}</span>
+    <time datetime="{{ lead.created_at.isoformat() }}">
+      {{ lead.created_at.strftime("%d.%m.%Y %H:%M") }} UTC
+    </time>
+  </div>
+  <p class="message">{{ lead.transcription or lead.original_text }}</p>
+  <details class="lead-edit">
+    <summary class="button button--secondary">Редактировать</summary>
+    <form class="edit-form" method="post" action="/leads/{{ lead.id }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="previous_category" value="{{ lead.category.value }}">
+      <input type="hidden" name="previous_status" value="{{ lead.status.value }}">
+      <label>
+        Категория
+        <select name="category">{{ select_options(categories, lead.category) }}</select>
+      </label>
+      <label>
+        Статус
+        <select name="status">{{ select_options(statuses, lead.status) }}</select>
+      </label>
+      <button class="button button--primary" type="submit">Сохранить</button>
+    </form>
+  </details>
+</article>

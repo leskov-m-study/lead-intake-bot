@@ -6,6 +6,14 @@ from lead_intake.domain.lead import Category, Lead, Status
 class LeadRepository(Protocol):
     async def add(self, lead: Lead) -> None: ...
     async def list(self, status: Status | None = None) -> list[Lead]: ...
+    async def update_details(
+        self,
+        lead_id: str,
+        category: Category,
+        status: Status,
+        previous_category: Category,
+        previous_status: Status,
+    ) -> Lead | None: ...
     async def set_status(self, lead_id: str, status: Status) -> Lead | None: ...
 
 

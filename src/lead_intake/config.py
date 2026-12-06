@@ -10,7 +10,7 @@ load_dotenv()
 class Settings:
     telegram_bot_token: str
     admin_ids: frozenset[int]
-    database_path: str
+    database_url: str | None
 
     @classmethod
     def from_environment(cls) -> "Settings":
@@ -23,5 +23,5 @@ class Settings:
         return cls(
             telegram_bot_token=token,
             admin_ids=admins,
-            database_path=os.getenv("DATABASE_PATH", "data/leads.sqlite3"),
+            database_url=os.getenv("DATABASE_URL"),
         )

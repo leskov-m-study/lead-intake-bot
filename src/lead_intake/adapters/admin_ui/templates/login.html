@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+
+{% block title %}Вход в админку{% endblock %}
+
+{% block content %}
+<main class="login-layout">
+  <aside class="login-brand">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span>Lead Desk</span>
+    </div>
+    <div class="login-art" aria-hidden="true"><span></span><span></span><span></span></div>
+  </aside>
+  <section class="login-panel" aria-labelledby="login-title">
+    <div class="login-form">
+      <h1 id="login-title">Вход в админку</h1>
+      <p class="login-description">Управление заявками из Telegram</p>
+      {% if rate_limited %}
+        <p class="notice notice--warning" role="alert">Повторите вход через несколько секунд.</p>
+        <a class="button button--secondary" href="/">Вернуться ко входу</a>
+      {% else %}
+        {% if invalid_password %}
+          <p class="notice notice--warning" role="alert">Проверьте пароль.</p>
+        {% endif %}
+        <form method="post" action="/login">
+          <label>
+            Пароль
+            <input type="password" name="password" autocomplete="current-password" required>
+          </label>
+          <button class="button button--primary" type="submit">Войти</button>
+        </form>
+      {% endif %}
+    </div>
+  </section>
+</main>
+{% endblock %}

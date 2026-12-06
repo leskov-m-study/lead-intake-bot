@@ -1,0 +1,26 @@
+from collections.abc import Callable
+
+from lead_intake.application.ports import UnitOfWork
+from lead_intake.domain.lead import Category, Status
+
+
+class EditLead:
+    def __init__(self, uow_factory: Callable[[], UnitOfWork]) -> None:
+        self._uow_factory = uow_factory
+
+    async def execute(
+        self,
+        lead_id: str,
+        category: Category,
+        status: Status,
+        previous_category: Category,
+        previous_status: Status,
+    ) -> bool:
+        async with self._uow_factory() as uow:
+            lead = await uow.leads.update_details(
+                lead_id, category, status, previous_category, previous_status
+            )
+            if lead is None:
+                return False
+            await uow.commit()
+            return True

@@ -1,20 +1,70 @@
 name: lead-intake-bot
 
+x-postgres-client: &postgres-client
+  PGHOST: db
+  PGDATABASE: leads
+  PGUSER: leads
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+
 services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: leads
+      POSTGRES_USER: leads
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "leads", "-d", "leads"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    image: lead-intake-bot-bot
+    pull_policy: never
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+    environment: *postgres-client
+
   bot:
+    image: lead-intake-bot-bot
     build:
       context: .
       dockerfile: Dockerfile
-    env_file:
-      - .env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     environment:
-      DATABASE_PATH: /data/leads.sqlite3
+      <<: *postgres-client
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
+      ADMIN_IDS: ${ADMIN_IDS:-}
     volumes:
-      - leads-data:/data
       - asr-model-cache:/home/app/.cache
     init: true
     restart: unless-stopped
 
+  admin:
+    image: lead-intake-bot-bot
+    pull_policy: never
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "lead_intake.adapters.admin"]
+    environment:
+      <<: *postgres-client
+      WEB_ADMIN_PASSWORD: ${WEB_ADMIN_PASSWORD:-}
+    ports:
+      - "127.0.0.1:8080:8080"
+    init: true
+    restart: unless-stopped
+
 volumes:
-  leads-data:
+  postgres-data:
   asr-model-cache:

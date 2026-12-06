@@ -3,6 +3,7 @@ from collections.abc import Callable
 from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
 from lead_intake.application.ports import Classifier, Transcriber, UnitOfWork
+from lead_intake.application.storage_errors import LeadSaveError
 from lead_intake.domain.lead import Lead, MessageKind
 
 
@@ -42,7 +43,10 @@ class ReceiveLead:
             voice_file_id,
             transcription,
         )
-        async with self._uow_factory() as uow:
-            await uow.leads.add(lead)
-            await uow.commit()
+        try:
+            async with self._uow_factory() as uow:
+                await uow.leads.add(lead)
+                await uow.commit()
+        except Exception as error:
+            raise LeadSaveError("Could not save lead") from error
         return LeadDTO.from_entity(lead)

@@ -9,7 +9,6 @@ from typing import Protocol
 
 import numpy as np
 import torch
-from faster_whisper import WhisperModel
 from gigaam import GigaAMASR
 from huggingface_hub import snapshot_download
 from omegaconf import OmegaConf
@@ -58,47 +57,17 @@ class GigaAMBackend:
         return self.model.transcribe(wav_path).text.strip()
 
 
-class WhisperBackend:
-    def __init__(self, model_size: str = "large-v3-turbo", device: str | None = None):
-        device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.model = WhisperModel(
-            model_size,
-            device=device,
-            compute_type="float16" if device == "cuda" else "int8",
-        )
-        self.name = f"faster-whisper-{model_size}"
-
-    def transcribe_file(self, wav_path: str) -> str:
-        segs, _ = self.model.transcribe(
-            wav_path,
-            language="ru",
-            beam_size=5,
-            vad_filter=False,
-            condition_on_previous_text=False,
-        )
-        return " ".join(s.text.strip() for s in segs).strip()
-
-
-def build_backend(name: str = "gigaam", **kw) -> ASRBackend:
-    name = name.lower()
-    if name == "gigaam":
-        return GigaAMBackend(**kw)
-    if name in ("whisper", "faster-whisper"):
-        return WhisperBackend(**kw)
-    raise ValueError(f"неизвестный backend: {name} (gigaam | whisper)")
-
-
 class STTService:
     def __init__(
         self,
-        backend: ASRBackend | str = "gigaam",
+        backend: ASRBackend | None = None,
         vad=None,
         lid=None,
         cfg: S.ASRConfig | None = None,
         use_lid: bool = True,
     ):
         self.cfg = cfg or S.ASRConfig()
-        self.backend = build_backend(backend) if isinstance(backend, str) else backend
+        self.backend = GigaAMBackend() if backend is None else backend
         if vad is None:
             vad = SileroVAD(self.cfg)
         self.vad = vad
@@ -200,8 +169,8 @@ class STTService:
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit("usage: python -m audio_module.stt_service <audio> [gigaam|whisper]")
-    svc = STTService(sys.argv[2] if len(sys.argv) > 2 else "gigaam")
+        sys.exit(f"usage: python -m {__spec__.name} <audio>")
+    svc = STTService()
     print(
         json.dumps(svc.transcribe(sys.argv[1]).to_dict(), ensure_ascii=False, indent=2)
     )

@@ -37,6 +37,12 @@ class TelegramGigaAMTranscriber:
         return result.text.strip()
 
     def _transcribe_path(self, path: Path):
+        from lead_intake.adapters.transcription.local_asr.audio_io import (
+            AudioDecodeError,
+            AudioTooLongError,
+            UnsupportedAudioError,
+        )
+
         with self._inference_lock:
             if self._service is None:
                 from lead_intake.adapters.transcription.local_asr.stt_service import (
@@ -44,4 +50,9 @@ class TelegramGigaAMTranscriber:
                 )
 
                 self._service = STTService()
-            return self._service.transcribe(path)
+            try:
+                return self._service.transcribe(path)
+            except AudioTooLongError as error:
+                raise SpeechRecognitionRejected("too_long") from error
+            except (AudioDecodeError, UnsupportedAudioError) as error:
+                raise SpeechRecognitionRejected("unreadable_audio") from error
