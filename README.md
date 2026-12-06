@@ -1,65 +1,67 @@
-# Lead Intake Bot
+# Бот для приёма заявок
 
-Single application for receiving and classifying requests through Telegram.
+Бот принимает текстовые и голосовые заявки в Telegram. Он определяет, какая
+услуга нужна клиенту: сайт, дизайн, интернет-магазин, CRM, SEO-продвижение или
+лендинг. Принятая заявка получает статус `new`.
 
-## Architecture
+## Архитектура
 
-The project uses a layered Clean Architecture layout; it is deployed as one
-application, not as a set of microservices.
+Проект устроен как слоистый монолит по принципам Clean Architecture и
+запускается как одно приложение.
 
-- `domain/` contains lead entities and domain enums.
-- `application/` contains use cases, input/output DTOs, and ports.
-- `adapters/` contains Telegram, classification, and speech recognition
-  integrations.
-- `infrastructure/` contains SQLite repositories and Unit of Work.
-- `bootstrap.py` is the composition root that wires implementations to ports.
+- `domain/` — модель заявки, категории, статусы и типы сообщений.
+- `application/` — сценарии приёма, просмотра и смены статуса заявок, их
+  входные и выходные DTO и интерфейсы внешних зависимостей.
+- `adapters/` — обработчики Telegram, классификация и распознавание речи.
+- `infrastructure/` — репозиторий SQLite и реализация Unit of Work.
+- `bootstrap.py` — сборка сценариев с конкретными реализациями зависимостей.
 
-Dependencies point inward: use cases depend on application ports and domain
-objects, while Telegram and SQLite implement those ports. The Telegram layer
-does not issue database queries directly.
+Сценарии работают с доменной моделью и интерфейсами из `application/`.
+Telegram-обработчики вызывают сценарии, а доступ к SQLite выполняется через
+репозиторий. Сценарий приёма распознаёт речь при необходимости, классифицирует
+текст и сохраняет заявку.
 
-## Request flow
+## Голосовые заявки
 
-`Telegram update -> DTO -> receive lead use case -> classifier/transcriber ->
-Unit of Work/repository -> DTO -> Telegram response`
+Для голосовой заявки бот хранит Telegram `file_id` и расшифровку. В списке
+заявок администратор получает текст, категорию, статус и исходное голосовое
+сообщение. Для распознавания используются GigaAM-v3, Silero VAD, FFmpeg и
+определение языка через faster-whisper. При первом распознавании модели
+загружаются с Hugging Face.
 
-Voice leads keep the Telegram voice `file_id` alongside the transcription, so
-the admin command can show the original audio and classified text. A concrete
-speech recognition provider is implemented in the transcription adapter with
-the local GigaAM-v3, Silero VAD, FFmpeg, and faster-whisper language detection
-pipeline. Model loading is lazy and the first transcription downloads model
-weights from Hugging Face.
+## Настройка
 
-## Configuration and run
+Создайте `.env` на основе `.env.example`. Укажите токен бота в
+`TELEGRAM_BOT_TOKEN` и числовые Telegram ID администраторов через запятую
+в `ADMIN_IDS`. Бот загружает `.env` при запуске.
 
-Edit `.env` (create it from `.env.example` if it is missing), set
-`TELEGRAM_BOT_TOKEN`, and set `ADMIN_IDS` to the comma-separated Telegram user
-IDs allowed to use `/leads` and `/status`. The bot loads `.env` automatically.
-There is no separate web dashboard yet. The current admin interface is inside
-Telegram: use `/id` to see your numeric user ID, add it to `ADMIN_IDS`, and
-restart the bot. Then use `/leads` and `/status ID new|in_progress|done|rejected`.
+Администрирование доступно в Telegram:
 
-Install the ASR dependencies with `uv` and CPU PyTorch wheels, then run the bot:
+- `/id` показывает ваш Telegram ID. Добавьте его в `ADMIN_IDS` и перезапустите бота.
+- `/leads` выводит последние заявки.
+- `/status ID new|in_progress|done|rejected` меняет статус заявки. Вместо
+  `ID` можно указать короткий идентификатор из списка, а после него — один
+  из перечисленных статусов.
+
+## Локальный запуск
+
+Установите FFmpeg (`ffmpeg` и `ffprobe`). Проект использует сборку PyTorch
+для CPU.
 
 ```bash
 uv sync --extra asr
 uv run --extra asr python -m lead_intake.main
 ```
 
-For a local run outside Docker, install FFmpeg (`ffmpeg` and `ffprobe`) on the
-host. On the first voice message, the application downloads model weights. This
-project is currently configured to use CPU PyTorch wheels.
+## Запуск через Makefile
 
-## Docker Compose
-
-The container installs the project with `uv`, includes FFmpeg, and stores the
-SQLite database and downloaded speech models in persistent volumes. Set the
-token and admin IDs in `.env`, then start the bot:
+Установите GNU Make и Docker с Compose v2. Заполните `.env` и выполните
+команды из корня проекта:
 
 ```bash
-docker compose up --build -d
+make local
 docker compose logs -f bot
 ```
 
-Stop it with `docker compose down`. The named volumes keep requests and model
-weights across container rebuilds.
+Для остановки используйте `docker compose down`. SQLite и загруженные модели
+хранятся в именованных томах и сохраняются при пересборке контейнера.
