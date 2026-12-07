@@ -8,6 +8,8 @@ from sqlalchemy import Connection, pool, text
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from lead_intake.infrastructure.persistence.schema import metadata
+
 load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(levelname)s [%(name)s] %(message)s")
 
@@ -20,7 +22,7 @@ url = (
 
 
 def migrate(connection: Connection) -> None:
-    context.configure(connection=connection)
+    context.configure(connection=connection, target_metadata=metadata)
     with context.begin_transaction():
         connection.execute(text(
             "SELECT pg_advisory_xact_lock(hashtext('lead_intake.schema'))"

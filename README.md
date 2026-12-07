@@ -46,8 +46,10 @@ Telegram-обработчики вызывают сценарии, а досту
 ## Локальный запуск
 
 Установите FFmpeg (`ffmpeg` и `ffprobe`). Проект использует сборку PyTorch
-для CPU. Для запуска без Docker укажите URL доступной базы PostgreSQL в
-`DATABASE_URL`, например `postgresql://leads:password@localhost:5432/leads`.
+для CPU. Для запуска с хоста укажите в `.env` параметры подключения
+`PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` и `PGPASSWORD`. В `.env.example`
+заданы значения для PostgreSQL из Compose. Для подключения по URL можно
+задать `DATABASE_URL`.
 
 ```bash
 uv sync --extra asr
@@ -70,8 +72,29 @@ make local
 Перед запуском бота и админки сервис `migrate` выполняет `alembic upgrade head`.
 Ревизии схемы находятся в
 `src/lead_intake/infrastructure/persistence/migrations/versions/`.
-Для нового изменения создайте ревизию командой `uv run alembic revision -m "описание изменения"` и заполните
-`upgrade()` и `downgrade()`. Далее `make local` применит её к базе.
+### Автогенерация миграций
+
+Схема таблицы описана в `src/lead_intake/infrastructure/persistence/schema.py`.
+Alembic сравнивает это описание с PostgreSQL, указанным в `.env`. Для запуска
+с хоста адрес базы Compose по умолчанию — `127.0.0.1:5433`.
+
+Для первой ревизии запустите PostgreSQL через `docker compose up -d --wait db`
+и укажите пустую базу в `PGDATABASE`. Если пересоздаёте начальную
+ревизию с прежней схемой, сохраните её идентификатор:
+
+```bash
+uv run --locked alembic revision --autogenerate --rev-id 0001_create_leads -m "create leads"
+```
+
+Для следующих миграций измените `schema.py` и укажите в `PGDATABASE` базу,
+на которой уже применены все предыдущие ревизии. Затем выполните:
+
+```bash
+uv run --locked alembic revision --autogenerate -m "описание изменения"
+```
+
+Проверьте `upgrade()` и `downgrade()` в сгенерированном файле. `make local`
+применит миграцию к базе Compose.
 
 Логи миграций доступны через `docker compose logs migrate`.
 Логи приложения и базы доступны через `docker compose logs -f db bot admin`. Для остановки
