@@ -7,7 +7,7 @@ from aiogram.types import ErrorEvent, Message
 
 from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
-from lead_intake.application.storage_errors import LeadSaveError
+from lead_intake.application.storage_errors import LeadSaveError, UserRegistrationError
 from lead_intake.application.transcription_errors import (
     SpeechRecognitionRejected,
     SpeechRecognitionUnavailable,
@@ -15,6 +15,7 @@ from lead_intake.application.transcription_errors import (
 from lead_intake.application.use_cases.change_lead_status import ChangeLeadStatus
 from lead_intake.application.use_cases.list_leads import ListLeads
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
+from lead_intake.application.use_cases.register_user import RegisterUser
 from lead_intake.domain.lead import Category, MessageKind, Status
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ def create_dispatcher(
     receive_lead: ReceiveLead,
     list_leads: ListLeads,
     change_lead_status: ChangeLeadStatus,
+    register_user: RegisterUser,
 ) -> Dispatcher:
     dispatcher = Dispatcher()
 
@@ -53,6 +55,15 @@ def create_dispatcher(
 
     @dispatcher.message(Command("start"))
     async def start(message: Message) -> None:
+        if message.chat.type == ChatType.PRIVATE and message.from_user is not None:
+            try:
+                await register_user.execute(
+                    message.from_user.id, message.from_user.username
+                )
+            except UserRegistrationError:
+                logger.exception("Could not register Telegram user")
+                await message.answer("Регистрация недоступна. Повторите /start позже.")
+                return
         await message.answer(REQUEST_EXAMPLES)
 
     @dispatcher.message(Command("help"))

@@ -10,9 +10,14 @@
       <span>Lead Desk</span>
     </a>
     <nav aria-label="Разделы">
-      <a class="nav-link" href="/" aria-current="page">
+      <a class="nav-link" href="/" {% if active_page != "users" %}aria-current="page"{% endif %}>
         <span class="inbox-icon" aria-hidden="true"></span> Заявки
       </a>
+      {% if can_manage_users %}
+        <a class="nav-link" href="/users" {% if active_page == "users" %}aria-current="page"{% endif %}>
+          Пользователи
+        </a>
+      {% endif %}
     </nav>
     <form class="logout" method="post" action="/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -20,6 +25,7 @@
     </form>
   </aside>
 
+  {% block workspace %}
   <main class="dashboard">
     <header class="page-heading">
       <h1>Заявки</h1>
@@ -30,14 +36,14 @@
       <a class="stat stat--all" href="{{ '/?' ~ ({'q': query}|urlencode) if query else '/' }}"
          {% if not selected_status %}aria-current="true"{% endif %}>
         <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>Все заявки</span>
-        <strong>{{ total }}</strong>
+        {% if can_read_metrics %}<strong>{{ total }}</strong>{% endif %}
       </a>
       {% for status, label in statuses.items() %}
         <a class="stat status--{{ status.value }}"
            href="/?{{ {'status': status.value, 'q': query}|urlencode }}"
            {% if selected_status == status.value %}aria-current="true"{% endif %}>
           <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>{{ label }}</span>
-          <strong>{{ counts[status] }}</strong>
+          {% if can_read_metrics %}<strong>{{ counts[status] }}</strong>{% endif %}
         </a>
       {% endfor %}
     </nav>
@@ -52,7 +58,7 @@
       <header class="queue-header">
         <div class="queue-title">
           <h2 id="queue-title">Список заявок</h2>
-          <span class="count">{{ leads|length }}</span>
+          {% if can_read_metrics %}<span class="count">{{ leads|length }}</span>{% endif %}
         </div>
         <form class="search" method="get" action="/" role="search">
           {% if selected_status %}<input type="hidden" name="status" value="{{ selected_status }}">{% endif %}
@@ -84,5 +90,6 @@
       </div>
     </section>
   </main>
+  {% endblock %}
 </div>
 {% endblock %}

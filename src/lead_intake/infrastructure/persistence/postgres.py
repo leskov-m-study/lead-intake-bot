@@ -1,6 +1,7 @@
 import asyncpg
 
 from lead_intake.domain.lead import Category, Lead, MessageKind, Status
+from lead_intake.infrastructure.persistence.postgres_users import PostgresUserRepository
 
 
 class PostgresLeadRepository:
@@ -25,16 +26,17 @@ class PostgresLeadRepository:
             lead.transcription,
         )
 
-    async def list(self, status: Status | None = None) -> list[Lead]:
-        if status is None:
-            rows = await self._connection.fetch(
-                "SELECT * FROM leads ORDER BY created_at DESC"
-            )
-        else:
-            rows = await self._connection.fetch(
-                "SELECT * FROM leads WHERE status=$1 ORDER BY created_at DESC",
-                status.value,
-            )
+    async def list(
+        self, status: Status | None = None, *, telegram_user_id: int | None = None
+    ) -> list[Lead]:
+        rows = await self._connection.fetch(
+            """SELECT * FROM leads
+            WHERE ($1::text IS NULL OR status = $1)
+              AND ($2::bigint IS NULL OR telegram_user_id = $2)
+            ORDER BY created_at DESC""",
+            status,
+            telegram_user_id,
+        )
         return [self._lead(row) for row in rows]
 
     async def update_details(
@@ -90,6 +92,7 @@ class PostgresUnitOfWork:
     def __init__(self, database_url: str | None) -> None:
         self._database_url = database_url
         self.leads: PostgresLeadRepository
+        self.users: PostgresUserRepository
         self._transaction_open = False
 
     async def __aenter__(self) -> "PostgresUnitOfWork":
@@ -102,6 +105,7 @@ class PostgresUnitOfWork:
             raise
         self._transaction_open = True
         self.leads = PostgresLeadRepository(self._connection)
+        self.users = PostgresUserRepository(self._connection)
         return self
 
     async def __aexit__(self, exc_type, exc, traceback) -> None:

@@ -5,7 +5,9 @@ from lead_intake.domain.lead import Category, Lead, Status
 
 class LeadRepository(Protocol):
     async def add(self, lead: Lead) -> None: ...
-    async def list(self, status: Status | None = None) -> list[Lead]: ...
+    async def list(
+        self, status: Status | None = None, *, telegram_user_id: int | None = None
+    ) -> list[Lead]: ...
     async def update_details(
         self,
         lead_id: str,
@@ -17,8 +19,13 @@ class LeadRepository(Protocol):
     async def set_status(self, lead_id: str, status: Status) -> Lead | None: ...
 
 
+class UserRepository(Protocol):
+    async def register(self, telegram_user_id: int, username: str | None) -> None: ...
+
+
 class UnitOfWork(Protocol):
     leads: LeadRepository
+    users: UserRepository
 
     async def __aenter__(self) -> "UnitOfWork": ...
     async def __aexit__(self, exc_type, exc, traceback) -> None: ...
