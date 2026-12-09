@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block title %}Заявки в Telegram{% endblock %}
+
+{% block content %}
+<main class="login-panel mini-app-login">
+  <div class="login-form">
+    <h1>Заявки</h1>
+    {% if logged_out %}
+      <p class="login-description">Вы вышли. Чтобы войти снова, откройте приложение из меню бота.</p>
+    {% elif telegram_error == "telegram-access" %}
+      <p class="notice notice--warning" role="alert">
+        Отправьте /start в личном чате с ботом и снова откройте приложение.
+      </p>
+    {% elif telegram_error %}
+      <p class="notice notice--warning" role="alert">
+        Вход не завершён. Закройте приложение и откройте его снова из меню бота.
+      </p>
+    {% else %}
+      <p class="login-description" id="mini-app-status" role="status">Подключаем Telegram…</p>
+      <form id="mini-app-login" method="post" action="{{ prefix }}/login">
+        <input type="hidden" name="init_data">
+      </form>
+      <noscript>Для входа через Telegram включите JavaScript.</noscript>
+      <script defer src="https://telegram.org/js/telegram-web-app.js?65"></script>
+      <script defer src="/static/mini_app.js"></script>
+    {% endif %}
+  </div>
+</main>
+{% endblock %}

@@ -45,6 +45,7 @@ services:
       <<: *postgres-client
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
       ADMIN_IDS: ${ADMIN_IDS:-}
+      WEB_TELEGRAM_REDIRECT_URI: ${WEB_TELEGRAM_REDIRECT_URI:-}
     volumes:
       - asr-model-cache:/home/app/.cache
     init: true

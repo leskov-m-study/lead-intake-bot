@@ -51,6 +51,7 @@ class TelegramLogin:
         credentials = b64encode(f"{client_id}:{secret}".encode()).decode()
         self._authorization = f"Basic {credentials}"
         self.redirect_uri = redirect_uri
+        self.origin = f"{redirect.scheme}://{redirect.netloc}"
         self.admin_id = admin_id
         self._flow_key = secrets.token_bytes(32)
 

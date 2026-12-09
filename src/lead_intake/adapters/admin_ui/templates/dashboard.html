@@ -3,23 +3,24 @@
 {% block title %}Заявки{% endblock %}
 
 {% block content %}
-<div class="workspace">
+{% set dashboard_url = prefix or "/" %}
+<div class="workspace{% if prefix %} workspace--mini-app{% endif %}">
   <aside class="sidebar">
-    <a class="brand" href="/">
+    <a class="brand" href="{{ dashboard_url }}">
       <span class="brand-mark" aria-hidden="true"></span>
       <span>Lead Desk</span>
     </a>
     <nav aria-label="Разделы">
-      <a class="nav-link" href="/" {% if active_page != "users" %}aria-current="page"{% endif %}>
+      <a class="nav-link" href="{{ dashboard_url }}" {% if active_page != "users" %}aria-current="page"{% endif %}>
         <span class="inbox-icon" aria-hidden="true"></span> Заявки
       </a>
       {% if can_manage_users %}
-        <a class="nav-link" href="/users" {% if active_page == "users" %}aria-current="page"{% endif %}>
+        <a class="nav-link" href="{{ prefix }}/users" {% if active_page == "users" %}aria-current="page"{% endif %}>
           Пользователи
         </a>
       {% endif %}
     </nav>
-    <form class="logout" method="post" action="/logout">
+    <form class="logout" method="post" action="{{ prefix }}/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button class="nav-link" type="submit">Выйти</button>
     </form>
@@ -33,14 +34,14 @@
     </header>
 
     <nav class="stats" aria-label="Фильтр по статусу">
-      <a class="stat stat--all" href="{{ '/?' ~ ({'q': query}|urlencode) if query else '/' }}"
+      <a class="stat stat--all" href="{{ dashboard_url ~ '?' ~ ({'q': query}|urlencode) if query else dashboard_url }}"
          {% if not selected_status %}aria-current="true"{% endif %}>
         <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>Все заявки</span>
         {% if show_status_counts %}<strong>{{ total }}</strong>{% endif %}
       </a>
       {% for status, label in statuses.items() %}
         <a class="stat status--{{ status.value }}"
-           href="/?{{ {'status': status.value, 'q': query}|urlencode }}"
+           href="{{ dashboard_url }}?{{ {'status': status.value, 'q': query}|urlencode }}"
            {% if selected_status == status.value %}aria-current="true"{% endif %}>
           <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>{{ label }}</span>
           {% if show_status_counts %}<strong>{{ counts[status] }}</strong>{% endif %}
@@ -80,7 +81,7 @@
           <h2 id="queue-title">Список заявок</h2>
           {% if show_status_counts %}<span class="count">{{ leads|length }}</span>{% endif %}
         </div>
-        <form class="search" method="get" action="/" role="search">
+        <form class="search" method="get" action="{{ dashboard_url }}" role="search">
           {% if selected_status %}<input type="hidden" name="status" value="{{ selected_status }}">{% endif %}
           <label class="search-field">
             <span class="search-icon" aria-hidden="true"></span>
@@ -100,7 +101,7 @@
             {% if query or selected_status %}
               <h3>Заявки не найдены</h3>
               <p>Попробуйте другой запрос или сбросьте фильтры.</p>
-              <a class="button button--secondary" href="/">Сбросить фильтры</a>
+              <a class="button button--secondary" href="{{ dashboard_url }}">Сбросить фильтры</a>
             {% else %}
               <h3>Заявок пока нет</h3>
               <p>Новые сообщения из Telegram появятся здесь.</p>

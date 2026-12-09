@@ -21,6 +21,7 @@ from lead_intake.adapters.telegram_login import (
     TelegramLogin,
     TelegramLoginError,
 )
+from lead_intake.adapters.telegram_mini_app import MINI_APP_PATH, verify_init_data
 from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.use_cases.edit_lead import EditLead
 from lead_intake.application.use_cases.list_leads import ListLeads
@@ -30,6 +31,8 @@ from lead_intake.infrastructure.persistence.postgres import PostgresUnitOfWork
 
 COOKIE = "lead_admin"
 NOTICE_COOKIE = "lead_edit_result"
+MINI_COOKIE = "__Host-lead_mini"
+MINI_NOTICE_COOKIE = "__Host-lead_mini_notice"
 LOGGER = logging.getLogger(__name__)
 CATEGORIES = {
     Category.DESIGN: "Дизайн",
@@ -55,16 +58,24 @@ TEMPLATES = Environment(
 )
 
 
-def page(template: str, *, status: int = 200, **context: object) -> web.Response:
+def page(template: str, *, mini_app: bool = False, **context: object) -> web.Response:
+    frame_ancestors = "https://web.telegram.org" if mini_app else "'none'"
+    scripts = (
+        "script-src 'self' https://telegram.org; "
+        if template == "mini_app_login.html"
+        else ""
+    )
     return web.Response(
-        text=TEMPLATES.get_template(template).render(context),
+        text=TEMPLATES.get_template(template).render(
+            context, prefix=MINI_APP_PATH if mini_app else ""
+        ),
         content_type="text/html",
-        status=status,
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": (
                 "default-src 'none'; style-src 'self'; "
-                "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+                f"{scripts}base-uri 'none'; form-action 'self'; "
+                f"frame-ancestors {frame_ancestors}"
             ),
             "X-Content-Type-Options": "nosniff",
         },
@@ -73,6 +84,24 @@ def page(template: str, *, status: int = 200, **context: object) -> web.Response
 
 async def stylesheet(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(UI_DIRECTORY / "static" / "admin.css")
+
+
+async def mini_app_script(request: web.Request) -> web.StreamResponse:
+    return web.FileResponse(UI_DIRECTORY / "static" / "mini_app.js")
+
+
+def is_mini_app(request: web.Request) -> bool:
+    return request.path == MINI_APP_PATH or request.path.startswith(f"{MINI_APP_PATH}/")
+
+
+def set_mini_cookie(
+    response: web.StreamResponse, name: str, value: str, max_age: int
+) -> None:
+    response.headers.add(
+        "Set-Cookie",
+        f"{name}={value}; Path=/; Max-Age={max_age}; "
+        "Secure; HttpOnly; SameSite=None; Partitioned",
+    )
 
 
 def daily_lead_counts(leads: list[LeadDTO], today: date) -> list[tuple[date, int]]:
@@ -97,17 +126,28 @@ def create_app(
     edit_lead = EditLead(uow_factory)
 
     def session(request: web.Request) -> AdminSession | None:
-        return auth.session(request.cookies.get(COOKIE, ""))
+        cookie = MINI_COOKIE if is_mini_app(request) else COOKIE
+        return auth.session(request.cookies.get(cookie, ""))
 
     def require_session(request: web.Request) -> AdminSession:
         current = session(request)
         if current is None:
-            raise web.HTTPSeeOther("/")
+            raise web.HTTPSeeOther(MINI_APP_PATH if is_mini_app(request) else "/")
         return current
 
     async def session_permissions(current: AdminSession) -> frozenset[Permission]:
         async with uow_factory() as uow:
             return await uow.users.permissions(current.telegram_user_id)
+
+    async def login_token(telegram_id: int) -> str | None:
+        async with uow_factory() as uow:
+            if telegram_id == telegram_login.admin_id:
+                await uow.users.bootstrap_admin(telegram_id)
+            permissions = await uow.users.permissions(telegram_id)
+            await uow.commit()
+        if permissions & {Permission.READ_LEADS, Permission.READ_OWN_LEADS}:
+            return auth.login_telegram(telegram_id)
+        return None
 
     async def form(request: web.Request, current: AdminSession):
         data = await request.post()
@@ -119,8 +159,16 @@ def create_app(
         return data
 
     async def dashboard(request: web.Request) -> web.Response:
+        mini_app = is_mini_app(request)
         current = session(request)
         if current is None:
+            if mini_app:
+                return page(
+                    "mini_app_login.html",
+                    mini_app=True,
+                    telegram_error=request.query.get("error"),
+                    logged_out=request.query.get("logout") == "1",
+                )
             return page("login.html", telegram_error=request.query.get("error"))
         permissions = await session_permissions(current)
         can_read_all_leads = Permission.READ_LEADS in permissions
@@ -130,8 +178,12 @@ def create_app(
             leads = await list_leads.execute(telegram_user_id=current.telegram_user_id)
         else:
             auth.revoke(current)
-            response = web.HTTPSeeOther("/?error=telegram-access")
-            response.del_cookie(COOKIE)
+            if mini_app:
+                response = web.HTTPSeeOther(f"{MINI_APP_PATH}?error=telegram-access")
+                set_mini_cookie(response, MINI_COOKIE, "", 0)
+            else:
+                response = web.HTTPSeeOther("/?error=telegram-access")
+                response.del_cookie(COOKIE)
             raise response
         can_read_metrics = Permission.READ_METRICS in permissions
         show_status_counts = can_read_metrics or not can_read_all_leads
@@ -156,9 +208,10 @@ def create_app(
                 CATEGORIES[lead.category],
             )).casefold()
         ]
-        notice = request.cookies.get(NOTICE_COOKIE)
+        notice = request.cookies.get(MINI_NOTICE_COOKIE if mini_app else NOTICE_COOKIE)
         response = page(
             "dashboard.html",
+            mini_app=mini_app,
             leads=matches,
             total=len(leads) if show_status_counts else None,
             counts=(
@@ -178,7 +231,10 @@ def create_app(
             result=notice,
         )
         if notice is not None:
-            response.del_cookie(NOTICE_COOKIE)
+            if mini_app:
+                set_mini_cookie(response, MINI_NOTICE_COOKIE, "", 0)
+            else:
+                response.del_cookie(NOTICE_COOKIE)
         return response
 
     async def telegram_start(request: web.Request) -> web.Response:
@@ -211,16 +267,8 @@ def create_app(
             except TelegramLoginError as error:
                 LOGGER.warning("Telegram Login failed: %s", error)
             else:
-                async with uow_factory() as uow:
-                    if telegram_id == telegram_login.admin_id:
-                        await uow.users.bootstrap_admin(telegram_id)
-                    permissions = await uow.users.permissions(telegram_id)
-                    await uow.commit()
-                if permissions & {Permission.READ_LEADS, Permission.READ_OWN_LEADS}:
-                    token = auth.login_telegram(telegram_id)
-                    target = "/"
-                else:
-                    target = "/?error=telegram-access"
+                token = await login_token(telegram_id)
+                target = "/" if token is not None else "/?error=telegram-access"
         response = web.HTTPSeeOther(
             target,
             headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
@@ -236,10 +284,36 @@ def create_app(
             )
         raise response
 
+    async def mini_app_login(request: web.Request) -> web.Response:
+        if request.headers.get("Origin") != telegram_login.origin:
+            raise web.HTTPForbidden()
+        data = await request.post()
+        init_data = data.get("init_data")
+        telegram_id = (
+            verify_init_data(init_data, telegram_login.client_id)
+            if isinstance(init_data, str)
+            else None
+        )
+        if telegram_id is None:
+            raise web.HTTPSeeOther(f"{MINI_APP_PATH}?error=telegram")
+        token = await login_token(telegram_id)
+        if token is None:
+            raise web.HTTPSeeOther(f"{MINI_APP_PATH}?error=telegram-access")
+        response = web.HTTPSeeOther(
+            MINI_APP_PATH, headers={"Cache-Control": "no-store"}
+        )
+        set_mini_cookie(response, MINI_COOKIE, token, SESSION_SECONDS)
+        raise response
+
     async def logout(request: web.Request) -> web.Response:
         current = require_session(request)
         await form(request, current)
         auth.revoke(current)
+        if is_mini_app(request):
+            response = web.HTTPSeeOther(f"{MINI_APP_PATH}?logout=1")
+            set_mini_cookie(response, MINI_COOKIE, "", 0)
+            set_mini_cookie(response, MINI_NOTICE_COOKIE, "", 0)
+            raise response
         response = web.HTTPSeeOther("/")
         response.del_cookie(COOKIE)
         response.del_cookie(NOTICE_COOKIE)
@@ -261,10 +335,15 @@ def create_app(
         updated = await edit_lead.execute(
             lead_id, category, status, previous_category, previous_status
         )
+        notice = "saved" if updated else "conflict"
+        if is_mini_app(request):
+            response = web.HTTPSeeOther(f"{MINI_APP_PATH}#{lead_id}")
+            set_mini_cookie(response, MINI_NOTICE_COOKIE, notice, 60)
+            raise response
         response = web.HTTPSeeOther(f"/#{lead_id}")
         response.set_cookie(
             NOTICE_COOKIE,
-            "saved" if updated else "conflict",
+            notice,
             max_age=60,
             httponly=True,
             samesite="Strict",
@@ -280,6 +359,7 @@ def create_app(
             users = await uow.users.list()
         return page(
             "users.html",
+            mini_app=is_mini_app(request),
             users=users,
             admin_role=Role.ADMIN,
             manager_role=Role.MANAGER,
@@ -301,18 +381,27 @@ def create_app(
             if not await uow.users.set_manager(target, action == "grant"):
                 raise web.HTTPNotFound()
             await uow.commit()
-        raise web.HTTPSeeOther("/users")
+        target = f"{MINI_APP_PATH}/users" if is_mini_app(request) else "/users"
+        raise web.HTTPSeeOther(target)
+
+    def dashboard_routes(prefix: str) -> list[web.RouteDef]:
+        return [
+            web.get(prefix or "/", dashboard),
+            web.post(f"{prefix}/logout", logout),
+            web.get(f"{prefix}/users", users_page),
+            web.post(f"{prefix}/users/{{user_id:[0-9]{{1,19}}}}/manager", set_manager),
+            web.post(f"{prefix}/leads/{{lead_id:[a-f0-9-]{{36}}}}", save),
+        ]
 
     app = web.Application(client_max_size=16 * 1024)
     app.add_routes([
-        web.get("/", dashboard),
+        *dashboard_routes(""),
+        *dashboard_routes(MINI_APP_PATH),
         web.get("/static/admin.css", stylesheet),
+        web.get("/static/mini_app.js", mini_app_script),
         web.get("/auth/telegram", telegram_start, allow_head=False),
         web.get(CALLBACK_PATH, telegram_callback, allow_head=False),
-        web.post("/logout", logout),
-        web.get("/users", users_page),
-        web.post(r"/users/{user_id:[0-9]{1,19}}/manager", set_manager),
-        web.post(r"/leads/{lead_id:[a-f0-9-]{36}}", save),
+        web.post(f"{MINI_APP_PATH}/login", mini_app_login),
     ])
     return app
 
