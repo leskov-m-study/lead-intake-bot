@@ -22,21 +22,23 @@
     </time>
   </div>
   <p class="message">{{ lead.transcription or lead.original_text }}</p>
-  <details class="lead-edit">
-    <summary class="button button--secondary">Редактировать</summary>
-    <form class="edit-form" method="post" action="/leads/{{ lead.id }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="previous_category" value="{{ lead.category.value }}">
-      <input type="hidden" name="previous_status" value="{{ lead.status.value }}">
-      <label>
-        Категория
-        <select name="category">{{ select_options(categories, lead.category) }}</select>
-      </label>
-      <label>
-        Статус
-        <select name="status">{{ select_options(statuses, lead.status) }}</select>
-      </label>
-      <button class="button button--primary" type="submit">Сохранить</button>
-    </form>
-  </details>
+  {% if can_edit %}
+    <details class="lead-edit">
+      <summary class="button button--secondary">Редактировать</summary>
+      <form class="edit-form" method="post" action="/leads/{{ lead.id }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="previous_category" value="{{ lead.category.value }}">
+        <input type="hidden" name="previous_status" value="{{ lead.status.value }}">
+        <label>
+          Категория
+          <select name="category">{{ select_options(categories, lead.category) }}</select>
+        </label>
+        <label>
+          Статус
+          <select name="status">{{ select_options(statuses, lead.status) }}</select>
+        </label>
+        <button class="button button--primary" type="submit">Сохранить</button>
+      </form>
+    </details>
+  {% endif %}
 </article>

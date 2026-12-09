@@ -5,15 +5,22 @@ from pathlib import Path
 from time import monotonic
 
 from aiohttp import web
+from dotenv import load_dotenv
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from lead_intake.adapters.admin_auth import (
+    SESSION_SECONDS,
+    AdminAuth,
+    AdminSession,
+    Permission,
+)
 from lead_intake.application.use_cases.edit_lead import EditLead
 from lead_intake.application.use_cases.list_leads import ListLeads
 from lead_intake.domain.lead import Category, Status
 from lead_intake.infrastructure.persistence.postgres import PostgresUnitOfWork
 
 COOKIE = "lead_admin"
-SESSION_SECONDS = 8 * 60 * 60
+NOTICE_COOKIE = "lead_edit_result"
 CATEGORIES = {
     Category.DESIGN: "Дизайн",
     Category.WEBSITE: "Сайт",
@@ -58,47 +65,44 @@ async def stylesheet(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(UI_DIRECTORY / "static" / "admin.css")
 
 
-def create_app(database_url: str | None, password: str) -> web.Application:
-    if len(password) < 8:
-        raise ValueError("WEB_ADMIN_PASSWORD must contain at least 8 characters")
+def create_app(
+    database_url: str | None, password: str, *, viewer_password: str | None = None
+) -> web.Application:
+    auth = AdminAuth(password, viewer_password)
 
     def uow_factory() -> PostgresUnitOfWork:
         return PostgresUnitOfWork(database_url)
 
     list_leads = ListLeads(uow_factory)
     edit_lead = EditLead(uow_factory)
-    sessions: dict[str, tuple[str, float]] = {}
     next_login = 0.0
 
-    def session(request: web.Request) -> str | None:
-        token = request.cookies.get(COOKIE, "")
-        entry = sessions.get(token)
-        if entry is None:
-            return None
-        csrf, expiry = entry
-        if expiry <= monotonic():
-            sessions.pop(token, None)
-            return None
-        return csrf
+    def session(request: web.Request) -> AdminSession | None:
+        return auth.session(request.cookies.get(COOKIE, ""))
 
-    async def form(request: web.Request):
-        csrf = session(request)
-        if csrf is None:
+    def require_session(request: web.Request) -> AdminSession:
+        current = session(request)
+        if current is None:
             raise web.HTTPSeeOther("/")
+        return current
+
+    async def form(request: web.Request, current: AdminSession):
         data = await request.post()
         submitted = data.get("csrf")
         if not isinstance(submitted, str) or not secrets.compare_digest(
-            csrf.encode(), submitted.encode()
+            current.csrf.encode(), submitted.encode()
         ):
             raise web.HTTPForbidden()
         return data
 
     async def dashboard(request: web.Request) -> web.Response:
-        csrf = session(request)
-        if csrf is None:
+        current = session(request)
+        if current is None:
             return page(
                 "login.html", invalid_password=request.query.get("error") == "login"
             )
+        if not current.allows(Permission.READ_LEADS):
+            raise web.HTTPForbidden()
         query = request.query.get("q", "").strip()
         selected_status = request.query.get("status", "")
         if selected_status not in STATUSES:
@@ -117,7 +121,8 @@ def create_app(database_url: str | None, password: str) -> web.Application:
                 CATEGORIES[lead.category],
             )).casefold()
         ]
-        return page(
+        notice = request.cookies.get(NOTICE_COOKIE)
+        response = page(
             "dashboard.html",
             leads=matches,
             total=len(leads),
@@ -126,9 +131,13 @@ def create_app(database_url: str | None, password: str) -> web.Application:
             query=query,
             categories=CATEGORIES,
             statuses=STATUSES,
-            csrf=csrf,
-            result=request.query.get("result"),
+            csrf=current.csrf,
+            can_edit=current.allows(Permission.EDIT_LEADS),
+            result=notice,
         )
+        if notice is not None:
+            response.del_cookie(NOTICE_COOKIE)
+        return response
 
     async def login(request: web.Request) -> web.Response:
         nonlocal next_login
@@ -141,32 +150,31 @@ def create_app(database_url: str | None, password: str) -> web.Application:
         now = monotonic()
         if now < next_login:
             return page("login.html", status=429, rate_limited=True)
-        if not isinstance(submitted, str) or not secrets.compare_digest(
-            submitted.encode(), password.encode()
-        ):
+        token = auth.login(submitted) if isinstance(submitted, str) else None
+        if token is None:
             next_login = now + 2
             raise web.HTTPSeeOther("/?error=login")
-        for token, (_, expiry) in list(sessions.items()):
-            if expiry <= now:
-                sessions.pop(token)
-        token = secrets.token_urlsafe(32)
-        sessions[token] = (secrets.token_urlsafe(32), now + SESSION_SECONDS)
         response = web.HTTPSeeOther("/")
         response.set_cookie(
             COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
             samesite="Strict", secure=request.secure,
         )
-        return response
+        raise response
 
     async def logout(request: web.Request) -> web.Response:
-        await form(request)
-        sessions.pop(request.cookies[COOKIE], None)
+        current = require_session(request)
+        await form(request, current)
+        auth.revoke(current)
         response = web.HTTPSeeOther("/")
         response.del_cookie(COOKIE)
-        return response
+        response.del_cookie(NOTICE_COOKIE)
+        raise response
 
     async def save(request: web.Request) -> web.Response:
-        data = await form(request)
+        current = require_session(request)
+        if not current.allows(Permission.EDIT_LEADS):
+            raise web.HTTPForbidden()
+        data = await form(request, current)
         lead_id = request.match_info["lead_id"]
         try:
             category = Category(data["category"])
@@ -178,8 +186,16 @@ def create_app(database_url: str | None, password: str) -> web.Application:
         updated = await edit_lead.execute(
             lead_id, category, status, previous_category, previous_status
         )
-        result = "saved" if updated else "conflict"
-        raise web.HTTPSeeOther(f"/?result={result}#{lead_id}")
+        response = web.HTTPSeeOther(f"/#{lead_id}")
+        response.set_cookie(
+            NOTICE_COOKIE,
+            "saved" if updated else "conflict",
+            max_age=60,
+            httponly=True,
+            samesite="Strict",
+            secure=request.secure,
+        )
+        raise response
 
     app = web.Application(client_max_size=16 * 1024)
     app.add_routes([
@@ -193,10 +209,12 @@ def create_app(database_url: str | None, password: str) -> web.Application:
 
 
 if __name__ == "__main__":
+    load_dotenv()
     web.run_app(
         create_app(
             os.getenv("DATABASE_URL"),
             os.getenv("WEB_ADMIN_PASSWORD", ""),
+            viewer_password=os.getenv("WEB_VIEWER_PASSWORD"),
         ),
         host="0.0.0.0",
         port=8080,

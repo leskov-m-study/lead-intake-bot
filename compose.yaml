@@ -60,6 +60,7 @@ services:
     environment:
       <<: *postgres-client
       WEB_ADMIN_PASSWORD: ${WEB_ADMIN_PASSWORD:-}
+      WEB_VIEWER_PASSWORD: ${WEB_VIEWER_PASSWORD:-}
     ports:
       - "127.0.0.1:8080:8080"
     init: true
