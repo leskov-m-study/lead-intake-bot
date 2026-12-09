@@ -12,6 +12,7 @@ from lead_intake.application.transcription_errors import (
     SpeechRecognitionUnavailable,
 )
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
+from lead_intake.application.use_cases.register_user import RegisterUser
 from lead_intake.domain.lead import Category, MessageKind, Status
 
 ADMIN_ID = 101
@@ -22,7 +23,7 @@ def telegram(monkeypatch):
     answer = AsyncMock()
     monkeypatch.setattr(Message, "answer", answer)
     repository = AsyncMock()
-    uow = MagicMock(leads=repository)
+    uow = MagicMock(leads=repository, users=AsyncMock())
     uow.__aenter__.return_value = uow
     uow.commit = AsyncMock()
     transcriber = AsyncMock()
@@ -32,6 +33,7 @@ def telegram(monkeypatch):
         ReceiveLead(lambda: uow, KeywordClassifier(), transcriber),
         list_leads,
         AsyncMock(),
+        RegisterUser(lambda: uow),
     )
 
     def send(*, chat_type="private", user_id=ADMIN_ID, **content):
@@ -58,6 +60,16 @@ def telegram(monkeypatch):
         asyncio.run(feed())
 
     return send, answer, uow, transcriber, list_leads
+
+
+def test_start_registers_user(telegram):
+    send, answer, uow, _, _ = telegram
+
+    send(text="/start", user_id=102)
+
+    uow.users.register.assert_awaited_once_with(102, None)
+    uow.commit.assert_awaited_once()
+    assert "Опишите задачу" in answer.call_args.args[0]
 
 
 def test_receives_text(telegram):

@@ -59,7 +59,11 @@ services:
     command: ["python", "-m", "lead_intake.adapters.admin"]
     environment:
       <<: *postgres-client
-      WEB_ADMIN_PASSWORD: ${WEB_ADMIN_PASSWORD:-}
+      WEB_TELEGRAM_CLIENT_ID: ${WEB_TELEGRAM_CLIENT_ID:-}
+      WEB_TELEGRAM_CLIENT_SECRET: ${WEB_TELEGRAM_CLIENT_SECRET:-}
+      WEB_TELEGRAM_REDIRECT_URI: ${WEB_TELEGRAM_REDIRECT_URI:-}
+      WEB_TELEGRAM_ADMIN_ID: ${WEB_TELEGRAM_ADMIN_ID:-}
+      WEB_TELEGRAM_ADMIN_IDS: ${WEB_TELEGRAM_ADMIN_IDS:-}
     ports:
       - "127.0.0.1:8080:8080"
     init: true

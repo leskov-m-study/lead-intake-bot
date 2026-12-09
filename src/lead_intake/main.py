@@ -18,6 +18,7 @@ async def run() -> None:
         receive_lead=application.receive_lead,
         list_leads=application.list_leads,
         change_lead_status=application.change_lead_status,
+        register_user=application.register_user,
     )
     await dispatcher.start_polling(bot)
 

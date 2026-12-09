@@ -10,9 +10,14 @@
       <span>Lead Desk</span>
     </a>
     <nav aria-label="Разделы">
-      <a class="nav-link" href="/" aria-current="page">
+      <a class="nav-link" href="/" {% if active_page != "users" %}aria-current="page"{% endif %}>
         <span class="inbox-icon" aria-hidden="true"></span> Заявки
       </a>
+      {% if can_manage_users %}
+        <a class="nav-link" href="/users" {% if active_page == "users" %}aria-current="page"{% endif %}>
+          Пользователи
+        </a>
+      {% endif %}
     </nav>
     <form class="logout" method="post" action="/logout">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -20,6 +25,7 @@
     </form>
   </aside>
 
+  {% block workspace %}
   <main class="dashboard">
     <header class="page-heading">
       <h1>Заявки</h1>
@@ -30,14 +36,14 @@
       <a class="stat stat--all" href="{{ '/?' ~ ({'q': query}|urlencode) if query else '/' }}"
          {% if not selected_status %}aria-current="true"{% endif %}>
         <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>Все заявки</span>
-        <strong>{{ total }}</strong>
+        {% if show_status_counts %}<strong>{{ total }}</strong>{% endif %}
       </a>
       {% for status, label in statuses.items() %}
         <a class="stat status--{{ status.value }}"
            href="/?{{ {'status': status.value, 'q': query}|urlencode }}"
            {% if selected_status == status.value %}aria-current="true"{% endif %}>
           <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>{{ label }}</span>
-          <strong>{{ counts[status] }}</strong>
+          {% if show_status_counts %}<strong>{{ counts[status] }}</strong>{% endif %}
         </a>
       {% endfor %}
     </nav>
@@ -48,11 +54,31 @@
       <p class="notice notice--warning" role="status">Заявка уже изменилась. Проверьте текущие данные и повторите.</p>
     {% endif %}
 
+    {% if can_read_metrics %}
+      <section class="queue activity" aria-labelledby="activity-title">
+        <header class="activity-header">
+          <h2 id="activity-title">Новые заявки по дням</h2>
+          <p>Последние 7 дней · UTC</p>
+        </header>
+        <ol class="activity-days" role="list">
+          {% for day, count in daily_activity %}
+            <li class="activity-day">
+              <span class="activity-value">{{ count }}<span class="sr-only"> заявок</span></span>
+              <div class="activity-track" aria-hidden="true">
+                <meter min="0" max="{{ activity_scale }}" value="{{ count }}"></meter>
+              </div>
+              <time datetime="{{ day.isoformat() }}">{{ day.strftime('%d.%m') }}</time>
+            </li>
+          {% endfor %}
+        </ol>
+      </section>
+    {% endif %}
+
     <section class="queue" aria-labelledby="queue-title">
       <header class="queue-header">
         <div class="queue-title">
           <h2 id="queue-title">Список заявок</h2>
-          <span class="count">{{ leads|length }}</span>
+          {% if show_status_counts %}<span class="count">{{ leads|length }}</span>{% endif %}
         </div>
         <form class="search" method="get" action="/" role="search">
           {% if selected_status %}<input type="hidden" name="status" value="{{ selected_status }}">{% endif %}
@@ -84,5 +110,6 @@
       </div>
     </section>
   </main>
+  {% endblock %}
 </div>
 {% endblock %}

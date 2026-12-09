@@ -1,19 +1,36 @@
+import logging
 import os
 import secrets
 from collections import Counter
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from time import monotonic
 
 from aiohttp import web
+from dotenv import load_dotenv
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+from lead_intake.adapters.admin_auth import (
+    SESSION_SECONDS,
+    AdminAuth,
+    AdminSession,
+)
+from lead_intake.adapters.telegram_login import (
+    CALLBACK_PATH,
+    FLOW_COOKIE,
+    FLOW_SECONDS,
+    TelegramLogin,
+    TelegramLoginError,
+)
+from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.use_cases.edit_lead import EditLead
 from lead_intake.application.use_cases.list_leads import ListLeads
+from lead_intake.domain.access import Permission, Role
 from lead_intake.domain.lead import Category, Status
 from lead_intake.infrastructure.persistence.postgres import PostgresUnitOfWork
 
 COOKIE = "lead_admin"
-SESSION_SECONDS = 8 * 60 * 60
+NOTICE_COOKIE = "lead_edit_result"
+LOGGER = logging.getLogger(__name__)
 CATEGORIES = {
     Category.DESIGN: "Дизайн",
     Category.WEBSITE: "Сайт",
@@ -58,53 +75,75 @@ async def stylesheet(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(UI_DIRECTORY / "static" / "admin.css")
 
 
-def create_app(database_url: str | None, password: str) -> web.Application:
-    if len(password) < 8:
-        raise ValueError("WEB_ADMIN_PASSWORD must contain at least 8 characters")
+def daily_lead_counts(leads: list[LeadDTO], today: date) -> list[tuple[date, int]]:
+    days = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
+    counts = dict.fromkeys(days, 0)
+    for lead in leads:
+        day = lead.created_at.astimezone(UTC).date()
+        if day in counts:
+            counts[day] += 1
+    return list(counts.items())
+
+
+def create_app(
+    database_url: str | None, *, telegram_login: TelegramLogin
+) -> web.Application:
+    auth = AdminAuth()
 
     def uow_factory() -> PostgresUnitOfWork:
         return PostgresUnitOfWork(database_url)
 
     list_leads = ListLeads(uow_factory)
     edit_lead = EditLead(uow_factory)
-    sessions: dict[str, tuple[str, float]] = {}
-    next_login = 0.0
 
-    def session(request: web.Request) -> str | None:
-        token = request.cookies.get(COOKIE, "")
-        entry = sessions.get(token)
-        if entry is None:
-            return None
-        csrf, expiry = entry
-        if expiry <= monotonic():
-            sessions.pop(token, None)
-            return None
-        return csrf
+    def session(request: web.Request) -> AdminSession | None:
+        return auth.session(request.cookies.get(COOKIE, ""))
 
-    async def form(request: web.Request):
-        csrf = session(request)
-        if csrf is None:
+    def require_session(request: web.Request) -> AdminSession:
+        current = session(request)
+        if current is None:
             raise web.HTTPSeeOther("/")
+        return current
+
+    async def session_permissions(current: AdminSession) -> frozenset[Permission]:
+        async with uow_factory() as uow:
+            return await uow.users.permissions(current.telegram_user_id)
+
+    async def form(request: web.Request, current: AdminSession):
         data = await request.post()
         submitted = data.get("csrf")
         if not isinstance(submitted, str) or not secrets.compare_digest(
-            csrf.encode(), submitted.encode()
+            current.csrf.encode(), submitted.encode()
         ):
             raise web.HTTPForbidden()
         return data
 
     async def dashboard(request: web.Request) -> web.Response:
-        csrf = session(request)
-        if csrf is None:
-            return page(
-                "login.html", invalid_password=request.query.get("error") == "login"
-            )
+        current = session(request)
+        if current is None:
+            return page("login.html", telegram_error=request.query.get("error"))
+        permissions = await session_permissions(current)
+        can_read_all_leads = Permission.READ_LEADS in permissions
+        if can_read_all_leads:
+            leads = await list_leads.execute()
+        elif Permission.READ_OWN_LEADS in permissions:
+            leads = await list_leads.execute(telegram_user_id=current.telegram_user_id)
+        else:
+            auth.revoke(current)
+            response = web.HTTPSeeOther("/?error=telegram-access")
+            response.del_cookie(COOKIE)
+            raise response
+        can_read_metrics = Permission.READ_METRICS in permissions
+        show_status_counts = can_read_metrics or not can_read_all_leads
+        daily_activity = (
+            daily_lead_counts(leads, datetime.now(UTC).date())
+            if can_read_metrics
+            else []
+        )
         query = request.query.get("q", "").strip()
         selected_status = request.query.get("status", "")
         if selected_status not in STATUSES:
             selected_status = ""
-        leads = await list_leads.execute()
-        counts = Counter(lead.status for lead in leads)
         search_term = query.casefold()
         matches = [
             lead for lead in leads
@@ -117,56 +156,100 @@ def create_app(database_url: str | None, password: str) -> web.Application:
                 CATEGORIES[lead.category],
             )).casefold()
         ]
-        return page(
+        notice = request.cookies.get(NOTICE_COOKIE)
+        response = page(
             "dashboard.html",
             leads=matches,
-            total=len(leads),
-            counts=counts,
+            total=len(leads) if show_status_counts else None,
+            counts=(
+                Counter(lead.status for lead in leads) if show_status_counts else None
+            ),
             selected_status=selected_status,
             query=query,
             categories=CATEGORIES,
             statuses=STATUSES,
-            csrf=csrf,
-            result=request.query.get("result"),
+            csrf=current.csrf,
+            can_edit=Permission.EDIT_LEADS in permissions,
+            can_read_metrics=can_read_metrics,
+            show_status_counts=show_status_counts,
+            daily_activity=daily_activity,
+            activity_scale=max((count for _, count in daily_activity), default=0) or 1,
+            can_manage_users=Permission.MANAGE_USERS in permissions,
+            result=notice,
         )
+        if notice is not None:
+            response.del_cookie(NOTICE_COOKIE)
+        return response
 
-    async def login(request: web.Request) -> web.Response:
-        nonlocal next_login
-        if request.headers.get("Origin") != f"{request.scheme}://{request.host}":
-            raise web.HTTPForbidden()
+    async def telegram_start(request: web.Request) -> web.Response:
         if session(request) is not None:
             raise web.HTTPSeeOther("/")
-        data = await request.post()
-        submitted = data.get("password", "")
-        now = monotonic()
-        if now < next_login:
-            return page("login.html", status=429, rate_limited=True)
-        if not isinstance(submitted, str) or not secrets.compare_digest(
-            submitted.encode(), password.encode()
-        ):
-            next_login = now + 2
-            raise web.HTTPSeeOther("/?error=login")
-        for token, (_, expiry) in list(sessions.items()):
-            if expiry <= now:
-                sessions.pop(token)
-        token = secrets.token_urlsafe(32)
-        sessions[token] = (secrets.token_urlsafe(32), now + SESSION_SECONDS)
-        response = web.HTTPSeeOther("/")
+        location, flow = telegram_login.start()
+        response = web.HTTPSeeOther(location, headers={"Cache-Control": "no-store"})
         response.set_cookie(
-            COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
-            samesite="Strict", secure=request.secure,
+            FLOW_COOKIE, flow, max_age=FLOW_SECONDS, secure=True,
+            httponly=True, samesite="Lax", path="/",
         )
-        return response
+        raise response
+
+    async def telegram_callback(request: web.Request) -> web.Response:
+        target = "/?error=telegram"
+        token = None
+        state = request.query.get("state")
+        code = request.query.get("code")
+        flow = request.cookies.get(FLOW_COOKIE)
+        if request.query.get("error"):
+            LOGGER.warning("Telegram Login callback reports a provider error")
+        elif not (flow and state and code):
+            LOGGER.warning(
+                "Incomplete Telegram Login callback (cookie=%s, state=%s, code=%s)",
+                bool(flow), bool(state), bool(code),
+            )
+        else:
+            try:
+                telegram_id = await telegram_login.finish(flow, state, code)
+            except TelegramLoginError as error:
+                LOGGER.warning("Telegram Login failed: %s", error)
+            else:
+                async with uow_factory() as uow:
+                    if telegram_id == telegram_login.admin_id:
+                        await uow.users.bootstrap_admin(telegram_id)
+                    permissions = await uow.users.permissions(telegram_id)
+                    await uow.commit()
+                if permissions & {Permission.READ_LEADS, Permission.READ_OWN_LEADS}:
+                    token = auth.login_telegram(telegram_id)
+                    target = "/"
+                else:
+                    target = "/?error=telegram-access"
+        response = web.HTTPSeeOther(
+            target,
+            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
+        )
+        response.set_cookie(
+            FLOW_COOKIE, "", max_age=0, secure=True,
+            httponly=True, samesite="Lax", path="/",
+        )
+        if token is not None:
+            response.set_cookie(
+                COOKIE, token, max_age=SESSION_SECONDS, secure=True,
+                httponly=True, samesite="Lax",
+            )
+        raise response
 
     async def logout(request: web.Request) -> web.Response:
-        await form(request)
-        sessions.pop(request.cookies[COOKIE], None)
+        current = require_session(request)
+        await form(request, current)
+        auth.revoke(current)
         response = web.HTTPSeeOther("/")
         response.del_cookie(COOKIE)
-        return response
+        response.del_cookie(NOTICE_COOKIE)
+        raise response
 
     async def save(request: web.Request) -> web.Response:
-        data = await form(request)
+        current = require_session(request)
+        if Permission.EDIT_LEADS not in await session_permissions(current):
+            raise web.HTTPForbidden()
+        data = await form(request, current)
         lead_id = request.match_info["lead_id"]
         try:
             category = Category(data["category"])
@@ -178,25 +261,68 @@ def create_app(database_url: str | None, password: str) -> web.Application:
         updated = await edit_lead.execute(
             lead_id, category, status, previous_category, previous_status
         )
-        result = "saved" if updated else "conflict"
-        raise web.HTTPSeeOther(f"/?result={result}#{lead_id}")
+        response = web.HTTPSeeOther(f"/#{lead_id}")
+        response.set_cookie(
+            NOTICE_COOKIE,
+            "saved" if updated else "conflict",
+            max_age=60,
+            httponly=True,
+            samesite="Strict",
+            secure=request.secure,
+        )
+        raise response
+
+    async def users_page(request: web.Request) -> web.Response:
+        current = require_session(request)
+        if Permission.MANAGE_USERS not in await session_permissions(current):
+            raise web.HTTPForbidden()
+        async with uow_factory() as uow:
+            users = await uow.users.list()
+        return page(
+            "users.html",
+            users=users,
+            admin_role=Role.ADMIN,
+            manager_role=Role.MANAGER,
+            csrf=current.csrf,
+            can_manage_users=True,
+            active_page="users",
+        )
+
+    async def set_manager(request: web.Request) -> web.Response:
+        current = require_session(request)
+        if Permission.MANAGE_USERS not in await session_permissions(current):
+            raise web.HTTPForbidden()
+        data = await form(request, current)
+        action = data.get("action")
+        target = int(request.match_info["user_id"])
+        if action not in ("grant", "revoke") or not 0 < target < 2**63:
+            raise web.HTTPBadRequest()
+        async with uow_factory() as uow:
+            if not await uow.users.set_manager(target, action == "grant"):
+                raise web.HTTPNotFound()
+            await uow.commit()
+        raise web.HTTPSeeOther("/users")
 
     app = web.Application(client_max_size=16 * 1024)
     app.add_routes([
         web.get("/", dashboard),
         web.get("/static/admin.css", stylesheet),
-        web.post("/login", login),
+        web.get("/auth/telegram", telegram_start, allow_head=False),
+        web.get(CALLBACK_PATH, telegram_callback, allow_head=False),
         web.post("/logout", logout),
+        web.get("/users", users_page),
+        web.post(r"/users/{user_id:[0-9]{1,19}}/manager", set_manager),
         web.post(r"/leads/{lead_id:[a-f0-9-]{36}}", save),
     ])
     return app
 
 
 if __name__ == "__main__":
+    load_dotenv()
     web.run_app(
         create_app(
             os.getenv("DATABASE_URL"),
-            os.getenv("WEB_ADMIN_PASSWORD", ""),
+            telegram_login=TelegramLogin.from_environment(),
         ),
         host="0.0.0.0",
         port=8080,

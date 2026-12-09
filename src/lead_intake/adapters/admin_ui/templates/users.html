@@ -1,0 +1,43 @@
+{% extends "dashboard.html" %}
+
+{% block title %}Пользователи{% endblock %}
+
+{% block workspace %}
+<main class="dashboard">
+  <header class="page-heading">
+    <h1>Пользователи</h1>
+    <p>Пользователи появляются здесь после команды /start в боте.</p>
+  </header>
+
+  <section class="queue" aria-label="Список пользователей">
+    <div class="queue-list">
+      {% for user in users %}
+        {% set is_admin = admin_role in user.roles %}
+        {% set is_manager = manager_role in user.roles %}
+        <article class="lead">
+          <div class="lead-header">
+            <div>
+              <h2>{% if user.username %}@{{ user.username }}{% else %}{{ user.telegram_user_id }}{% endif %}</h2>
+              <p class="lead-meta">
+                {% if user.username %}Telegram ID {{ user.telegram_user_id }} · {% endif %}
+                {% if is_admin %}Администратор{% elif is_manager %}Менеджер{% else %}Гость{% endif %}
+              </p>
+            </div>
+            {% if not is_admin %}
+              <form method="post" action="/users/{{ user.telegram_user_id }}/manager">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <button class="button button--secondary" type="submit" name="action"
+                        value="{{ 'revoke' if is_manager else 'grant' }}">
+                  {{ "Снять роль менеджера" if is_manager else "Назначить менеджером" }}
+                </button>
+              </form>
+            {% endif %}
+          </div>
+        </article>
+      {% else %}
+        <p class="empty">Пользователей пока нет.</p>
+      {% endfor %}
+    </div>
+  </section>
+</main>
+{% endblock %}
