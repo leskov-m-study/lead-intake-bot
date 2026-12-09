@@ -194,6 +194,75 @@ button, summary { cursor: pointer; }
   box-shadow: 0 .45rem 1.75rem #16113108;
 }
 
+.activity {
+  --plot-height: clamp(4.5rem, 10vw, 6.75rem);
+  margin-bottom: 1.25rem;
+  padding: 1rem clamp(.75rem, 2.6vw, 1.6rem) .9rem;
+}
+
+.activity-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .15rem 1rem;
+  margin-bottom: .65rem;
+}
+
+.activity-header h2 { font-size: 1.1rem; letter-spacing: -.025em; }
+.activity-header p { color: var(--muted); font-size: .8125rem; }
+.activity-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.activity-day {
+  display: grid;
+  grid-template-rows: auto var(--plot-height) auto;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-value { padding-bottom: .2rem; font-size: .875rem; font-weight: 720; }
+.activity-day time {
+  padding-top: .3rem;
+  color: var(--muted);
+  font-size: clamp(.625rem, 2.4vw, .8125rem);
+}
+
+.activity-track {
+  position: relative;
+  border-bottom: 1px solid var(--muted-border);
+}
+
+.activity-track meter {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: var(--plot-height);
+  height: clamp(.75rem, 4vw, 2.6rem);
+  transform: translate(-50%, -50%) rotate(-90deg);
+  appearance: none;
+}
+
+.activity-track meter::-webkit-meter-bar {
+  border: 0;
+  border-radius: .2rem;
+  background: var(--accent-wash);
+}
+
+.activity-track meter::-webkit-meter-optimum-value {
+  border-radius: .2rem;
+  background: var(--accent);
+}
+
+.activity-track meter::-moz-meter-bar {
+  border-radius: .2rem;
+  background: var(--accent);
+}
+
 .queue-header, .lead-header, .queue-title, .search, .lead-meta, .edit-form {
   display: flex;
   align-items: center;
@@ -325,7 +394,7 @@ details[open] summary::after { transform: translateY(.1rem) rotate(225deg); }
   background: #f6f5fb;
 }
 
-.edit-form label, .login-form label {
+.edit-form label {
   display: grid;
   gap: .3rem;
   color: var(--muted);
@@ -406,9 +475,7 @@ select {
 .login-form { width: min(100%, 24rem); }
 .login-form h1 { font-size: clamp(2.1rem, 4vw, 2.8rem); }
 .login-description { margin-bottom: 1.8rem; }
-.login-form input, .login-form form .button, .login-telegram { width: 100%; min-height: 3rem; }
-.login-form form .button, .login-telegram { margin-top: .85rem; }
-.login-telegram + form { margin-top: 1.25rem; }
+.login-telegram { width: 100%; min-height: 3rem; }
 
 @media (max-width: 70rem) {
   .workspace { grid-template-columns: 11rem minmax(0, 1fr); }

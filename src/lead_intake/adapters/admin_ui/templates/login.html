@@ -15,34 +15,14 @@
     <div class="login-form">
       <h1 id="login-title">Вход в админку</h1>
       <p class="login-description">Управление заявками из Telegram</p>
-      {% if rate_limited %}
-        <p class="notice notice--warning" role="alert">Повторите вход через несколько секунд.</p>
-        <a class="button button--secondary" href="/">Вернуться ко входу</a>
-      {% else %}
-        {% if invalid_password %}
-          <p class="notice notice--warning" role="alert">Проверьте пароль.</p>
-        {% endif %}
-        {% if telegram_error == "telegram-access" %}
-          <p class="notice notice--warning" role="alert">
-            У этого аккаунта Telegram нет доступа. Отправьте /start боту, который принимает заявки, и войдите снова.
-          </p>
-        {% elif telegram_error == "telegram" %}
-          <p class="notice notice--warning" role="alert">Вход через Telegram не завершён. Попробуйте ещё раз.</p>
-        {% endif %}
-        {% if telegram_enabled %}
-          <a class="button button--primary login-telegram" href="/auth/telegram">Войти через Telegram</a>
-        {% endif %}
-        {% if password_enabled %}
-          <form method="post" action="/login">
-            <label>
-              Пароль
-              <input type="password" name="password" autocomplete="current-password" required>
-            </label>
-            <button class="button {{ 'button--secondary' if telegram_enabled else 'button--primary' }}"
-                    type="submit">Войти{% if telegram_enabled %} по паролю{% endif %}</button>
-          </form>
-        {% endif %}
+      {% if telegram_error == "telegram-access" %}
+        <p class="notice notice--warning" role="alert">
+          У этого аккаунта Telegram нет доступа. Отправьте /start боту, который принимает заявки, и войдите снова.
+        </p>
+      {% elif telegram_error == "telegram" %}
+        <p class="notice notice--warning" role="alert">Вход через Telegram не завершён. Попробуйте ещё раз.</p>
       {% endif %}
+      <a class="button button--primary login-telegram" href="/auth/telegram">Войти через Telegram</a>
     </div>
   </section>
 </main>

@@ -51,12 +51,11 @@ class TelegramLogin:
         credentials = b64encode(f"{client_id}:{secret}".encode()).decode()
         self._authorization = f"Basic {credentials}"
         self.redirect_uri = redirect_uri
-        self.origin = f"{redirect.scheme}://{redirect.netloc}"
         self.admin_id = admin_id
         self._flow_key = secrets.token_bytes(32)
 
     @classmethod
-    def from_environment(cls) -> "TelegramLogin | None":
+    def from_environment(cls) -> "TelegramLogin":
         client_id = os.getenv("WEB_TELEGRAM_CLIENT_ID", "").strip()
         secret = os.getenv("WEB_TELEGRAM_CLIENT_SECRET", "").strip()
         redirect_uri = os.getenv("WEB_TELEGRAM_REDIRECT_URI", "").strip()
@@ -64,8 +63,11 @@ class TelegramLogin:
             os.getenv("WEB_TELEGRAM_ADMIN_ID", "").strip()
             or os.getenv("WEB_TELEGRAM_ADMIN_IDS", "").strip()
         )
-        if not any((client_id, secret, redirect_uri, admin_id)):
-            return None
+        if not all((client_id, secret, redirect_uri)):
+            raise ValueError(
+                "Set WEB_TELEGRAM_CLIENT_ID, WEB_TELEGRAM_CLIENT_SECRET "
+                "and WEB_TELEGRAM_REDIRECT_URI"
+            )
         if admin_id and (not admin_id.isascii() or not admin_id.isdecimal()):
             raise ValueError("WEB_TELEGRAM_ADMIN_ID must contain a single Telegram ID")
         return cls(client_id, secret, redirect_uri, int(admin_id) if admin_id else None)

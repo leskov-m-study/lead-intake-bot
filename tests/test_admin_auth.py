@@ -1,21 +1,32 @@
 import asyncio
 import re
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from aiohttp import CookieJar
 from aiohttp.test_utils import TestClient, TestServer
 
-from lead_intake.adapters import admin_auth
-from lead_intake.adapters.admin import COOKIE, EditLead, ListLeads, create_app
-from lead_intake.adapters.admin_auth import SESSION_SECONDS, AdminAuth, Role
+from lead_intake.adapters import admin, admin_auth
+from lead_intake.adapters.admin import (
+    COOKIE,
+    EditLead,
+    ListLeads,
+    create_app,
+    daily_lead_counts,
+)
+from lead_intake.adapters.admin_auth import SESSION_SECONDS, AdminAuth
+from lead_intake.adapters.telegram_login import CALLBACK_PATH, TelegramLogin
 from lead_intake.application.dto.lead import LeadDTO
+from lead_intake.domain.access import Permission
 from lead_intake.domain.lead import Category, MessageKind, Status
 
-ADMIN_PASSWORD = "admin-password"
-VIEWER_PASSWORD = "viewer-password"
+GUEST_ID = 101
+ADMIN_ID = 102
 LEAD_ID = "00000000-0000-0000-0000-000000000001"
 EDIT_PATH = f"/leads/{LEAD_ID}"
 
@@ -24,7 +35,7 @@ EDIT_PATH = f"/leads/{LEAD_ID}"
 def admin_app(monkeypatch):
     lead = LeadDTO(
         id=LEAD_ID,
-        telegram_user_id=101,
+        telegram_user_id=GUEST_ID,
         username=None,
         original_text="Нужен сайт",
         message_kind=MessageKind.TEXT,
@@ -38,30 +49,51 @@ def admin_app(monkeypatch):
     edit_lead = AsyncMock(return_value=True)
     monkeypatch.setattr(ListLeads, "execute", list_leads)
     monkeypatch.setattr(EditLead, "execute", edit_lead)
+    telegram = TelegramLogin(
+        "123456789", "test-secret", "https://example.com" + CALLBACK_PATH, None
+    )
+    monkeypatch.setattr(
+        telegram, "finish", AsyncMock(side_effect=lambda _, _state, code: int(code))
+    )
+    permissions = AsyncMock(
+        side_effect=lambda user_id: frozenset(
+            Permission if user_id == ADMIN_ID else {Permission.READ_OWN_LEADS}
+        )
+    )
+
+    @asynccontextmanager
+    async def uow(_database_url):
+        yield SimpleNamespace(
+            users=SimpleNamespace(permissions=permissions), commit=AsyncMock()
+        )
+
+    monkeypatch.setattr(admin, "PostgresUnitOfWork", uow)
 
     @asynccontextmanager
     async def connected():
-        app = create_app(None, ADMIN_PASSWORD, viewer_password=VIEWER_PASSWORD)
-        async with TestClient(
-            TestServer(app), cookie_jar=CookieJar(unsafe=True)
-        ) as client:
-            yield client
+        app = create_app(None, telegram_login=telegram)
+        async with TestServer(app) as server:
+            jar = CookieJar(unsafe=True, treat_as_secure_origin=server.make_url("/"))
+            async with TestClient(server, cookie_jar=jar) as client:
+                yield client
 
     return connected, list_leads, edit_lead
 
 
-async def login(client, password):
-    response = await client.post(
-        "/login",
-        headers={"Origin": str(client.make_url("/").origin())},
-        data={"password": password},
+async def login(client, telegram_user_id):
+    start = await client.get("/auth/telegram", allow_redirects=False)
+    assert start.status == 303
+    state = parse_qs(urlsplit(start.headers["Location"]).query)["state"][0]
+    response = await client.get(
+        CALLBACK_PATH,
+        params={"state": state, "code": str(telegram_user_id)},
         allow_redirects=False,
     )
     assert response.status == 303
     assert response.headers["Location"] == "/"
     cookie = response.cookies[COOKIE]
     assert cookie["httponly"]
-    assert cookie["samesite"] == "Strict"
+    assert cookie["secure"] and cookie["samesite"] == "Lax"
     return cookie.value
 
 
@@ -75,7 +107,13 @@ def test_anonymous_requests_cannot_access_leads(admin_app):
     async def scenario():
         async with connected() as client:
             dashboard = await client.get("/")
-            assert "Вход в админку" in await dashboard.text()
+            html = await dashboard.text()
+            assert "Вход в админку" in html
+            assert 'href="/auth/telegram"' in html
+            assert 'type="password"' not in html
+            password_attempt = await client.post("/login")
+            assert password_attempt.status == 404
+            assert COOKIE not in password_attempt.cookies
             response = await client.post(EDIT_PATH, allow_redirects=False)
             assert response.status == 303
             list_leads.assert_not_awaited()
@@ -85,19 +123,23 @@ def test_anonymous_requests_cannot_access_leads(admin_app):
 
 
 @pytest.mark.parametrize(
-    ("password", "can_edit"),
-    [(VIEWER_PASSWORD, False), (ADMIN_PASSWORD, True)],
+    ("telegram_user_id", "can_edit"),
+    [(GUEST_ID, False), (ADMIN_ID, True)],
 )
-def test_role_controls_web_and_server_permissions(admin_app, password, can_edit):
+def test_role_controls_web_and_server_permissions(
+    admin_app, telegram_user_id, can_edit
+):
     connected, list_leads, edit_lead = admin_app
 
     async def scenario():
         async with connected() as client:
-            await login(client, password)
+            await login(client, telegram_user_id)
             dashboard = await client.get("/")
             html = await dashboard.text()
             assert "Нужен сайт" in html
             assert ("Редактировать" in html) is can_edit
+            assert ('id="activity-title"' in html) is can_edit
+            assert html.count("<meter ") == (7 if can_edit else 0)
             list_leads.assert_awaited_once()
 
             data = {
@@ -119,6 +161,24 @@ def test_role_controls_web_and_server_permissions(admin_app, password, can_edit)
     asyncio.run(scenario())
 
 
+def test_daily_activity_uses_utc_and_keeps_days_without_leads(admin_app):
+    _, list_leads, _ = admin_app
+    lead = list_leads.return_value[0]
+    dates = [
+        "2026-12-03T00:01:00+05:00",
+        "2026-12-03T05:01:00+05:00",
+        "2026-12-09T00:10:00+05:00",
+        "2026-12-08T23:59:00+00:00",
+        "2026-12-10T00:00:00+00:00",
+    ]
+    leads = [replace(lead, created_at=datetime.fromisoformat(value)) for value in dates]
+
+    activity = daily_lead_counts(leads, date(2026, 12, 9))
+
+    assert [day.day for day, _ in activity] == list(range(3, 10))
+    assert [count for _, count in activity] == [1, 0, 0, 0, 0, 2, 0]
+
+
 @pytest.mark.parametrize(
     ("updated", "message"),
     [(True, "Заявка обновлена."), (False, "Заявка уже изменилась.")],
@@ -129,7 +189,7 @@ def test_edit_notice_disappears_on_reload(admin_app, updated, message):
 
     async def scenario():
         async with connected() as client:
-            await login(client, ADMIN_PASSWORD)
+            await login(client, ADMIN_ID)
             dashboard = await client.get("/")
             response = await client.post(
                 EDIT_PATH,
@@ -159,7 +219,7 @@ def test_csrf_and_logout(admin_app):
 
     async def scenario():
         async with connected() as client:
-            token = await login(client, ADMIN_PASSWORD)
+            token = await login(client, ADMIN_ID)
             dashboard = await client.get("/")
             csrf = csrf_token(await dashboard.text())
 
@@ -179,14 +239,14 @@ def test_csrf_and_logout(admin_app):
 
 
 def test_rejects_invalid_and_expired_jwt(monkeypatch):
-    auth = AdminAuth(ADMIN_PASSWORD, None)
-    valid = auth.login(ADMIN_PASSWORD)
-    assert auth.session(valid).role is Role.ADMIN
-    assert auth.login("wrong-password") is None
+    auth = AdminAuth()
+    valid = auth.login_telegram(ADMIN_ID)
+    assert auth.session(valid).telegram_user_id == ADMIN_ID
+    assert auth.session(auth.login_telegram(0)) is None
     assert auth.session("invalid-cookie") is None
 
     now = admin_auth.time()
     with monkeypatch.context() as patch:
         patch.setattr(admin_auth, "time", lambda: now - SESSION_SECONDS - 1)
-        expired = auth.login(ADMIN_PASSWORD)
+        expired = auth.login_telegram(ADMIN_ID)
     assert auth.session(expired) is None

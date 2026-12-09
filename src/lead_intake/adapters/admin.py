@@ -2,8 +2,8 @@ import logging
 import os
 import secrets
 from collections import Counter
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from time import monotonic
 
 from aiohttp import web
 from dotenv import load_dotenv
@@ -21,6 +21,7 @@ from lead_intake.adapters.telegram_login import (
     TelegramLogin,
     TelegramLoginError,
 )
+from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.use_cases.edit_lead import EditLead
 from lead_intake.application.use_cases.list_leads import ListLeads
 from lead_intake.domain.access import Permission, Role
@@ -74,23 +75,26 @@ async def stylesheet(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(UI_DIRECTORY / "static" / "admin.css")
 
 
+def daily_lead_counts(leads: list[LeadDTO], today: date) -> list[tuple[date, int]]:
+    days = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
+    counts = dict.fromkeys(days, 0)
+    for lead in leads:
+        day = lead.created_at.astimezone(UTC).date()
+        if day in counts:
+            counts[day] += 1
+    return list(counts.items())
+
+
 def create_app(
-    database_url: str | None,
-    password: str,
-    *,
-    viewer_password: str | None = None,
-    telegram_login: TelegramLogin | None = None,
+    database_url: str | None, *, telegram_login: TelegramLogin
 ) -> web.Application:
-    auth = AdminAuth(password or None, viewer_password)
-    if not password and telegram_login is None:
-        raise ValueError("Set WEB_ADMIN_PASSWORD or configure Telegram Login")
+    auth = AdminAuth()
 
     def uow_factory() -> PostgresUnitOfWork:
         return PostgresUnitOfWork(database_url)
 
     list_leads = ListLeads(uow_factory)
     edit_lead = EditLead(uow_factory)
-    next_login = 0.0
 
     def session(request: web.Request) -> AdminSession | None:
         return auth.session(request.cookies.get(COOKIE, ""))
@@ -102,8 +106,6 @@ def create_app(
         return current
 
     async def session_permissions(current: AdminSession) -> frozenset[Permission]:
-        if current.telegram_user_id is None:
-            return current.password_permissions
         async with uow_factory() as uow:
             return await uow.users.permissions(current.telegram_user_id)
 
@@ -116,27 +118,15 @@ def create_app(
             raise web.HTTPForbidden()
         return data
 
-    def login_page(*, status: int = 200, **context: object) -> web.Response:
-        return page(
-            "login.html",
-            status=status,
-            password_enabled=auth.password_enabled,
-            telegram_enabled=telegram_login is not None,
-            **context,
-        )
-
     async def dashboard(request: web.Request) -> web.Response:
         current = session(request)
         if current is None:
-            error = request.query.get("error")
-            return login_page(
-                invalid_password=error == "login",
-                telegram_error=error,
-            )
+            return page("login.html", telegram_error=request.query.get("error"))
         permissions = await session_permissions(current)
-        if Permission.READ_LEADS in permissions:
+        can_read_all_leads = Permission.READ_LEADS in permissions
+        if can_read_all_leads:
             leads = await list_leads.execute()
-        elif Permission.READ_OWN_LEADS in permissions and current.telegram_user_id:
+        elif Permission.READ_OWN_LEADS in permissions:
             leads = await list_leads.execute(telegram_user_id=current.telegram_user_id)
         else:
             auth.revoke(current)
@@ -144,6 +134,12 @@ def create_app(
             response.del_cookie(COOKIE)
             raise response
         can_read_metrics = Permission.READ_METRICS in permissions
+        show_status_counts = can_read_metrics or not can_read_all_leads
+        daily_activity = (
+            daily_lead_counts(leads, datetime.now(UTC).date())
+            if can_read_metrics
+            else []
+        )
         query = request.query.get("q", "").strip()
         selected_status = request.query.get("status", "")
         if selected_status not in STATUSES:
@@ -164,8 +160,10 @@ def create_app(
         response = page(
             "dashboard.html",
             leads=matches,
-            total=len(leads) if can_read_metrics else None,
-            counts=Counter(lead.status for lead in leads) if can_read_metrics else None,
+            total=len(leads) if show_status_counts else None,
+            counts=(
+                Counter(lead.status for lead in leads) if show_status_counts else None
+            ),
             selected_status=selected_status,
             query=query,
             categories=CATEGORIES,
@@ -173,6 +171,9 @@ def create_app(
             csrf=current.csrf,
             can_edit=Permission.EDIT_LEADS in permissions,
             can_read_metrics=can_read_metrics,
+            show_status_counts=show_status_counts,
+            daily_activity=daily_activity,
+            activity_scale=max((count for _, count in daily_activity), default=0) or 1,
             can_manage_users=Permission.MANAGE_USERS in permissions,
             result=notice,
         )
@@ -180,35 +181,7 @@ def create_app(
             response.del_cookie(NOTICE_COOKIE)
         return response
 
-    async def login(request: web.Request) -> web.Response:
-        nonlocal next_login
-        if not auth.password_enabled:
-            raise web.HTTPNotFound()
-        origin = request.headers.get("Origin")
-        public_https = telegram_login is not None and origin == telegram_login.origin
-        if not public_https and origin != f"{request.scheme}://{request.host}":
-            raise web.HTTPForbidden()
-        if session(request) is not None:
-            raise web.HTTPSeeOther("/")
-        data = await request.post()
-        submitted = data.get("password", "")
-        now = monotonic()
-        if now < next_login:
-            return login_page(status=429, rate_limited=True)
-        token = auth.login(submitted) if isinstance(submitted, str) else None
-        if token is None:
-            next_login = now + 2
-            raise web.HTTPSeeOther("/?error=login")
-        response = web.HTTPSeeOther("/")
-        response.set_cookie(
-            COOKIE, token, max_age=SESSION_SECONDS, httponly=True,
-            samesite="Strict", secure=public_https or request.secure,
-        )
-        raise response
-
     async def telegram_start(request: web.Request) -> web.Response:
-        if telegram_login is None:
-            raise web.HTTPNotFound()
         if session(request) is not None:
             raise web.HTTPSeeOther("/")
         location, flow = telegram_login.start()
@@ -220,8 +193,6 @@ def create_app(
         raise response
 
     async def telegram_callback(request: web.Request) -> web.Response:
-        if telegram_login is None:
-            raise web.HTTPNotFound()
         target = "/?error=telegram"
         token = None
         state = request.query.get("state")
@@ -336,7 +307,6 @@ def create_app(
     app.add_routes([
         web.get("/", dashboard),
         web.get("/static/admin.css", stylesheet),
-        web.post("/login", login),
         web.get("/auth/telegram", telegram_start, allow_head=False),
         web.get(CALLBACK_PATH, telegram_callback, allow_head=False),
         web.post("/logout", logout),
@@ -352,8 +322,6 @@ if __name__ == "__main__":
     web.run_app(
         create_app(
             os.getenv("DATABASE_URL"),
-            os.getenv("WEB_ADMIN_PASSWORD", ""),
-            viewer_password=os.getenv("WEB_VIEWER_PASSWORD"),
             telegram_login=TelegramLogin.from_environment(),
         ),
         host="0.0.0.0",

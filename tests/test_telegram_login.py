@@ -2,6 +2,7 @@ import asyncio
 import re
 from base64 import b64decode, urlsafe_b64encode
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from hashlib import sha256
 from time import time
 from types import SimpleNamespace
@@ -23,7 +24,9 @@ from lead_intake.adapters.telegram_login import (
     ISSUER,
     TelegramLogin,
 )
+from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.domain.access import Permission, Role, User
+from lead_intake.domain.lead import Category, Lead, MessageKind, Status
 
 CLIENT_ID = "123456789"
 CLIENT_SECRET = "login-secret"
@@ -53,12 +56,23 @@ def test_telegram_login(monkeypatch, failure, target):
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         public_key = RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
         public_key.update(kid="test-key", alg="RS256", use="sig")
-        list_leads = AsyncMock(return_value=[])
+        guest_lead = Lead.receive(
+            OTHER_ID, None, "Нужен сайт", MessageKind.TEXT, Category.WEBSITE
+        )
+        guest_leads = [
+            LeadDTO.from_entity(guest_lead),
+            LeadDTO.from_entity(replace(guest_lead, id="finished", status=Status.DONE)),
+        ]
+        list_leads = AsyncMock(return_value=guest_leads if failure == "guest" else [])
         edit_lead = AsyncMock(return_value=True)
         monkeypatch.setattr(ListLeads, "execute", list_leads)
         monkeypatch.setattr(EditLead, "execute", edit_lead)
         permission_sets = {
-            "manager": {Permission.READ_LEADS, Permission.EDIT_LEADS},
+            "manager": {
+                Permission.READ_LEADS,
+                Permission.READ_OWN_LEADS,
+                Permission.EDIT_LEADS,
+            },
             "guest": {Permission.READ_OWN_LEADS},
             "unknown_account": set(),
         }
@@ -128,7 +142,6 @@ def test_telegram_login(monkeypatch, failure, target):
             monkeypatch.setattr(telegram_login, "JWKS_URL", server.make_url("/keys"))
             app = create_app(
                 None,
-                "",
                 telegram_login=TelegramLogin(
                     CLIENT_ID, CLIENT_SECRET, REDIRECT_URI, ADMIN_ID
                 ),
@@ -178,6 +191,13 @@ def test_telegram_login(monkeypatch, failure, target):
                     html = await dashboard.text()
                     if failure == "guest":
                         list_leads.assert_awaited_once_with(telegram_user_id=OTHER_ID)
+                        assert re.findall(r"<strong>(\d+)</strong>", html) == [
+                            "2",
+                            "1",
+                            "0",
+                            "1",
+                            "0",
+                        ]
                         response = await client.post(
                             EDIT_PATH, cookies={COOKIE: session.value}
                         )
@@ -186,6 +206,7 @@ def test_telegram_login(monkeypatch, failure, target):
                     else:
                         list_leads.assert_awaited_once_with()
                     if failure == "manager":
+                        assert "<strong>" not in html
                         csrf = re.search(r'name="csrf" value="([^"]+)"', html)[1]
                         response = await client.post(
                             EDIT_PATH,
@@ -202,7 +223,7 @@ def test_telegram_login(monkeypatch, failure, target):
                         assert response.status == 303
                         edit_lead.assert_awaited_once()
                     if failure in ("manager", "guest"):
-                        assert "<strong>" not in html
+                        assert 'id="activity-title"' not in html
                         users.bootstrap_admin.assert_not_awaited()
                         response = await client.post(
                             f"/users/{OTHER_ID}/manager",
@@ -213,6 +234,7 @@ def test_telegram_login(monkeypatch, failure, target):
                         users.set_manager.assert_not_awaited()
                     else:
                         assert "<strong>" in html
+                        assert html.count("<meter ") == 7
                         users.bootstrap_admin.assert_awaited_once_with(ADMIN_ID)
 
                     if failure is None:
