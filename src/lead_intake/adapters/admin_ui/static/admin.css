@@ -476,6 +476,7 @@ select {
 .login-form h1 { font-size: clamp(2.1rem, 4vw, 2.8rem); }
 .login-description { margin-bottom: 1.8rem; }
 .login-telegram { width: 100%; min-height: 3rem; }
+.mini-app-login { min-height: 100dvh; }
 
 @media (max-width: 70rem) {
   .workspace { grid-template-columns: 11rem minmax(0, 1fr); }
@@ -496,6 +497,8 @@ select {
   .sidebar .brand { padding-inline: 0; }
   .logout { margin: 0 0 0 auto; padding: 0; border-top: 0; }
   .sidebar nav { display: none; }
+  .workspace--mini-app .sidebar nav { display: flex; order: 1; width: 100%; }
+  .workspace--mini-app .sidebar nav .nav-link { width: auto; }
   .login-layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .login-brand { padding: 1.2rem 1.5rem; }
   .login-art { inset: -130% -15% -100% 28%; }
