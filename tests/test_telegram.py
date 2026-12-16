@@ -72,14 +72,21 @@ def test_start_registers_user(telegram):
     assert "Опишите задачу" in answer.call_args.args[0]
 
 
-def test_receives_text(telegram):
+@pytest.mark.parametrize(
+    ("text", "category"),
+    [
+        ("Нужен сайт", Category.WEBSITE),
+        ("Хочу смешные ссылки про котят", Category.UNKNOWN),
+    ],
+)
+def test_receives_text(telegram, text, category):
     send, answer, uow, transcriber, _ = telegram
 
-    send(text="Нужен сайт")
+    send(text=text)
 
     lead = uow.leads.add.call_args.args[0]
-    assert lead.original_text == "Нужен сайт"
-    assert lead.category is Category.WEBSITE
+    assert lead.original_text == text
+    assert lead.category is category
     assert lead.status is Status.NEW
     assert lead.message_kind is MessageKind.TEXT
     uow.commit.assert_awaited_once()
@@ -90,16 +97,24 @@ def test_receives_text(telegram):
 VOICE = {"file_id": "voice-id", "file_unique_id": "unique-id", "duration": 3}
 
 
-def test_receives_voice(telegram):
+@pytest.mark.parametrize(
+    ("transcription", "category"),
+    [
+        ("Нужен лендинг", Category.LANDING_PAGE),
+        ("Хочу смешные ссылки про котят", Category.UNKNOWN),
+    ],
+)
+def test_receives_voice(telegram, transcription, category):
     send, answer, uow, transcriber, _ = telegram
-    transcriber.transcribe.return_value = "Нужен лендинг"
+    transcriber.transcribe.return_value = transcription
 
     send(voice=VOICE)
 
     transcriber.transcribe.assert_awaited_once_with("voice-id")
     lead = uow.leads.add.call_args.args[0]
     assert lead.voice_file_id == "voice-id"
-    assert lead.transcription == "Нужен лендинг"
+    assert lead.transcription == transcription
+    assert lead.category is category
     assert lead.message_kind is MessageKind.VOICE
     uow.commit.assert_awaited_once()
     assert "Заявка принята" in answer.call_args.args[0]

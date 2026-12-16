@@ -4,7 +4,7 @@ from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
 from lead_intake.application.ports import Classifier, Transcriber, UnitOfWork
 from lead_intake.application.storage_errors import LeadSaveError
-from lead_intake.domain.lead import Lead, MessageKind
+from lead_intake.domain.lead import Category, Lead, MessageKind
 
 
 class ReceiveLead:
@@ -18,7 +18,7 @@ class ReceiveLead:
         self._classifier = classifier
         self._transcriber = transcriber
 
-    async def execute(self, request: ReceiveLeadRequest) -> LeadDTO | None:
+    async def execute(self, request: ReceiveLeadRequest) -> LeadDTO:
         if request.text is not None:
             text = request.text
             kind = MessageKind.TEXT
@@ -31,9 +31,7 @@ class ReceiveLead:
             text = transcription
             kind = MessageKind.VOICE
 
-        category = await self._classifier.classify(text)
-        if category is None:
-            return None
+        category = await self._classifier.classify(text) or Category.UNKNOWN
         lead = Lead.receive(
             request.telegram_user_id,
             request.username,

@@ -42,6 +42,7 @@ CATEGORIES = {
     Category.SEO: "SEO",
     Category.LANDING_PAGE: "Лендинг",
     Category.OTHER: "Другое",
+    Category.UNKNOWN: "Неизвестный тип",
 }
 STATUSES = {
     Status.NEW: "Новая",

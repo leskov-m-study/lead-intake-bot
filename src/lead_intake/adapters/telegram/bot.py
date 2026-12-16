@@ -28,6 +28,7 @@ CATEGORY_LABELS = {
     Category.SEO: "SEO-продвижение",
     Category.LANDING_PAGE: "лендинг",
     Category.OTHER: "другой запрос",
+    Category.UNKNOWN: "неизвестный тип",
 }
 REQUEST_EXAMPLES = (
     "Опишите задачу: дизайн, разработка сайта или интернет-магазина, CRM, "
@@ -120,9 +121,6 @@ def create_dispatcher(
                 text=message.text,
             )
         )
-        if lead is None:
-            await message.answer(REQUEST_EXAMPLES)
-            return
         await message.answer(
             f"Заявка принята: {CATEGORY_LABELS[lead.category]}. Статус: new."
         )
@@ -166,11 +164,6 @@ def create_dispatcher(
             }
             await message.answer(
                 answers.get(error.reason, "Не удалось распознать речь.")
-            )
-            return
-        if lead is None:
-            await message.answer(
-                "Речь распознана, но не понял, какая услуга нужна. " + REQUEST_EXAMPLES
             )
             return
         await message.answer(

@@ -12,6 +12,7 @@ class Category(StrEnum):
     SEO = "seo"
     LANDING_PAGE = "landing_page"
     OTHER = "other"
+    UNKNOWN = "unknown"
 
 
 class Status(StrEnum):
