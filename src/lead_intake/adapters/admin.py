@@ -18,6 +18,9 @@ from lead_intake.adapters.admin_auth import (
     AdminAuth,
     AdminSession,
 )
+from lead_intake.adapters.telegram.status_notifications import (
+    TelegramLeadStatusNotifier,
+)
 from lead_intake.adapters.telegram_login import (
     CALLBACK_PATH,
     FLOW_COOKIE,
@@ -165,7 +168,11 @@ def create_app(
         return PostgresUnitOfWork(database_url)
 
     list_leads = ListLeads(uow_factory)
-    edit_lead = EditLead(uow_factory)
+    notification_bot = Bot(telegram_bot_token) if telegram_bot_token else None
+    status_notifier = (
+        TelegramLeadStatusNotifier(notification_bot) if notification_bot else None
+    )
+    edit_lead = EditLead(uow_factory, status_notifier)
 
     def session(request: web.Request) -> AdminSession | None:
         cookie = MINI_COOKIE if is_mini_app(request) else COOKIE
@@ -655,7 +662,12 @@ def create_app(
             web.post(f"{lead_path}/chat", post_chat_message),
         ]
 
+    async def close_notification_bot(_app: web.Application) -> None:
+        if notification_bot is not None:
+            await notification_bot.session.close()
+
     app = web.Application(client_max_size=16 * 1024)
+    app.on_cleanup.append(close_notification_bot)
     app.add_routes([
         *dashboard_routes(""),
         *dashboard_routes(MINI_APP_PATH),

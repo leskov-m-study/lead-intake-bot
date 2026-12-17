@@ -101,18 +101,25 @@ class PostgresLeadRepository:
         )
         return self._lead(row) if row else None
 
-    async def set_status(self, lead_id: str, status: Status) -> Lead | None:
+    async def set_status(
+        self, lead_id: str, status: Status
+    ) -> tuple[Lead, Status] | None:
         row = await self._connection.fetchrow(
-            """UPDATE leads SET status=$2
-            WHERE id = (
-                SELECT CASE WHEN count(*) = 1 THEN min(id) END
-                FROM leads WHERE $1 <> '' AND starts_with(id, $1)
+            """WITH matched AS (
+                SELECT id, status FROM leads
+                WHERE id = (
+                    SELECT CASE WHEN count(*) = 1 THEN min(id) END
+                    FROM leads WHERE $1 <> '' AND starts_with(id, $1)
+                )
+                FOR UPDATE
             )
-            RETURNING *""",
+            UPDATE leads SET status=$2
+            FROM matched WHERE leads.id=matched.id
+            RETURNING leads.*, matched.status AS previous_status""",
             lead_id,
             status.value,
         )
-        return self._lead(row) if row else None
+        return (self._lead(row), Status(row["previous_status"])) if row else None
 
     @staticmethod
     def _lead(row: asyncpg.Record) -> Lead:

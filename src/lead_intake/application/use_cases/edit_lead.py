@@ -1,12 +1,17 @@
 from collections.abc import Callable
 
-from lead_intake.application.ports import UnitOfWork
+from lead_intake.application.ports import LeadStatusNotifier, UnitOfWork
 from lead_intake.domain.lead import Category, Status
 
 
 class EditLead:
-    def __init__(self, uow_factory: Callable[[], UnitOfWork]) -> None:
+    def __init__(
+        self,
+        uow_factory: Callable[[], UnitOfWork],
+        notifier: LeadStatusNotifier | None = None,
+    ) -> None:
         self._uow_factory = uow_factory
+        self._notifier = notifier
 
     async def execute(
         self,
@@ -23,4 +28,6 @@ class EditLead:
             if lead is None:
                 return False
             await uow.commit()
-            return True
+        if self._notifier is not None and lead.status != previous_status:
+            await self._notifier.notify(lead)
+        return True

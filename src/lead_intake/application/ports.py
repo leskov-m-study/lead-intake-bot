@@ -20,7 +20,13 @@ class LeadRepository(Protocol):
         previous_category: Category,
         previous_status: Status,
     ) -> Lead | None: ...
-    async def set_status(self, lead_id: str, status: Status) -> Lead | None: ...
+    async def set_status(
+        self, lead_id: str, status: Status
+    ) -> tuple[Lead, Status] | None: ...
+
+
+class LeadStatusNotifier(Protocol):
+    async def notify(self, lead: Lead) -> None: ...
 
 
 class UserRepository(Protocol):
