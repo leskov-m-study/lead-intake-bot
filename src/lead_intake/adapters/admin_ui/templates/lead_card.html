@@ -42,6 +42,32 @@
   {% elif lead.description and lead.description != lead.original_text %}
     <p class="message"><strong>Исходное сообщение:</strong> {{ lead.original_text }}</p>
   {% endif %}
+  {% if attachments %}
+    <section class="lead-attachments{% if not viewing_chat %} lead-attachments--compact{% endif %}"
+             aria-labelledby="attachments-{{ lead.id }}">
+      <h4 id="attachments-{{ lead.id }}">Вложения</h4>
+      <ul role="list">
+        {% for file in attachments %}
+          {% set url = prefix ~ "/leads/" ~ lead.id ~ "/attachments/" ~ file.id %}
+          <li>
+            {% if file.media_type.startswith("image/") %}
+              <a class="attachment-preview" href="{{ url }}">
+                <img src="{{ url }}" alt="" loading="lazy">
+                <span>{{ file.name }}</span>
+              </a>
+            {% else %}
+              <details>
+                <summary>{{ file.name }}</summary>
+                <video src="{{ url }}" controls preload="none" playsinline
+                       aria-label="{{ file.name }}"></video>
+              </details>
+            {% endif %}
+            <a class="button button--secondary" href="{{ url }}?download=1" download>Скачать</a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
   {% if not viewing_chat %}
     <a class="button button--secondary lead-chat-link"
        href="{{ prefix }}/leads/{{ lead.id }}/chat">Открыть чат</a>

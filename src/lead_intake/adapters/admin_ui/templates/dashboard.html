@@ -105,6 +105,7 @@
 
       <div class="queue-list">
         {% for lead in leads %}
+          {% set attachments = attachments_by_lead.get(lead.id, []) %}
           {% include "lead_card.html" %}
         {% else %}
           <div class="empty">

@@ -1,6 +1,9 @@
 import asyncpg
 
 from lead_intake.domain.lead import Category, Lead, MessageKind, Status
+from lead_intake.infrastructure.persistence.postgres_attachments import (
+    PostgresAttachmentRepository,
+)
 from lead_intake.infrastructure.persistence.postgres_drafts import (
     PostgresDraftRepository,
 )
@@ -139,6 +142,7 @@ class PostgresUnitOfWork:
         self.users: PostgresUserRepository
         self.drafts: PostgresDraftRepository
         self.lead_messages: PostgresLeadMessageRepository
+        self.attachments: PostgresAttachmentRepository
         self._transaction_open = False
 
     async def __aenter__(self) -> "PostgresUnitOfWork":
@@ -154,6 +158,7 @@ class PostgresUnitOfWork:
         self.users = PostgresUserRepository(self._connection)
         self.drafts = PostgresDraftRepository(self._connection)
         self.lead_messages = PostgresLeadMessageRepository(self._connection)
+        self.attachments = PostgresAttachmentRepository(self._connection)
         return self
 
     async def __aexit__(self, exc_type, exc, traceback) -> None:

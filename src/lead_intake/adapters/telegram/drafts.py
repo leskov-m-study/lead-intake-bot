@@ -1,5 +1,6 @@
 import logging
 from dataclasses import replace
+from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -10,12 +11,18 @@ from aiogram.types import (
     Message,
 )
 
+from lead_intake.adapters.telegram.attachments import (
+    SUPPORTED_FORMATS,
+    AttachmentRejected,
+    download_attachment,
+)
 from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
 from lead_intake.application.transcription_errors import (
     SpeechRecognitionRejected,
     SpeechRecognitionUnavailable,
 )
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
+from lead_intake.domain.attachment import MAX_ATTACHMENTS, AttachmentUpload
 from lead_intake.domain.lead import Category
 from lead_intake.domain.lead_draft import DraftField, LeadDraft
 
@@ -75,7 +82,11 @@ async def show_draft(message: Message, draft: LeadDraft) -> None:
             ],
         ]
     else:
-        text = QUESTIONS[field]
+        text = (
+            QUESTIONS[field]
+            if draft.description
+            else "Опишите задачу текстом или голосом."
+        )
         rows = []
         if field is DraftField.CATEGORY:
             options = [
@@ -89,6 +100,14 @@ async def show_draft(message: Message, draft: LeadDraft) -> None:
             rows.append([button("Пока не знаю", "skip")])
         if draft.editing is not None:
             rows.append([button("К карточке", "back")])
+    if draft.attachments or field is None:
+        text += "\n\nВложения:"
+        if not draft.attachments:
+            text += " нет"
+        for index, item in enumerate(draft.attachments, 1):
+            text += f"\n{index}. {item.name}"
+            rows.append([button(f"Удалить файл {index}", f"remove_{index}")])
+    rows.append([button("Добавить файл", "add_file")])
     rows.append([button("Отменить оформление", "cancel")])
     # Telegram limits each message. Keep the buttons attached to the final segment.
     while len(text) > 1800:
@@ -102,15 +121,34 @@ def draft_router(receive_lead: ReceiveLead) -> Router:
     router.message.filter(F.from_user)
 
     async def save_and_show(
-        message: Message, user_id: int, draft: LeadDraft, *, editing: bool
+        message: Message,
+        user_id: int,
+        draft: LeadDraft,
+        *,
+        editing: bool,
+        upload: AttachmentUpload | None = None,
+        remove_attachment: UUID | None = None,
     ) -> None:
         updated = await receive_lead.save(
-            message.chat.id, user_id, draft, editing=editing
+            message.chat.id,
+            user_id,
+            draft,
+            editing=editing,
+            upload=upload,
+            remove_attachment=remove_attachment,
         )
         if updated is None:
             await message.answer(STALE_REPLY)
         else:
             await show_draft(message, updated)
+
+    async def describe(
+        request: ReceiveLeadRequest, existing: LeadDraft | None
+    ) -> LeadDraft:
+        draft = await receive_lead.prepare(request)
+        if existing is None:
+            return draft
+        return replace(draft, token=existing.token, attachments=existing.attachments)
 
     @router.message(Command("draft"))
     async def resume(message: Message) -> None:
@@ -139,13 +177,14 @@ def draft_router(receive_lead: ReceiveLead) -> Router:
             return
 
         draft = await receive_lead.current(message.chat.id, user_id)
-        if draft is None:
-            draft = await receive_lead.prepare(
+        if draft is None or not draft.description:
+            prepared = await describe(
                 ReceiveLeadRequest(
                     user_id, message.from_user.username, text=message.text
-                )
+                ),
+                draft,
             )
-            await save_and_show(message, user_id, draft, editing=False)
+            await save_and_show(message, user_id, prepared, editing=draft is not None)
             return
         field = draft.pending
         if field is None:
@@ -186,7 +225,7 @@ def draft_router(receive_lead: ReceiveLead) -> Router:
             return
         user_id = message.from_user.id
         current = await receive_lead.current(message.chat.id, user_id)
-        if current is not None:
+        if current is not None and current.description:
             await message.answer(
                 "У вас есть черновик. Уточнения можно отправить текстом."
             )
@@ -194,12 +233,13 @@ def draft_router(receive_lead: ReceiveLead) -> Router:
             return
         await message.answer("🎧 Распознаю голосовое сообщение…")
         try:
-            draft = await receive_lead.prepare(
+            draft = await describe(
                 ReceiveLeadRequest(
                     user_id,
                     message.from_user.username,
                     voice_file_id=message.voice.file_id,
-                )
+                ),
+                current,
             )
         except SpeechRecognitionUnavailable:
             logger.exception("Speech recognition failed")
@@ -212,9 +252,64 @@ def draft_router(receive_lead: ReceiveLead) -> Router:
                 ASR_ERRORS.get(error.reason, "Не удалось распознать речь.")
             )
             return
-        await save_and_show(message, user_id, draft, editing=False)
+        await save_and_show(message, user_id, draft, editing=current is not None)
 
-    @router.callback_query(F.data.regexp(r"^draft:[0-9a-f]{32}:[a-z_]+$"))
+    async def media_error(
+        message: Message, draft: LeadDraft | None, reason: str
+    ) -> None:
+        await message.answer(
+            f"{reason} Попробуйте отправить другой файл или продолжите без него."
+        )
+        caption = (message.caption or "").strip()
+        if caption and (draft is None or not draft.description):
+            user_id = message.from_user.id
+            prepared = await describe(
+                ReceiveLeadRequest(user_id, message.from_user.username, text=caption),
+                draft,
+            )
+            await save_and_show(message, user_id, prepared, editing=draft is not None)
+        elif draft is not None:
+            await show_draft(message, draft)
+
+    @router.message(F.photo | F.video | F.document)
+    async def receive_media(message: Message) -> None:
+        user_id = message.from_user.id
+        current = await receive_lead.current(message.chat.id, user_id)
+        if current is not None and len(current.attachments) >= MAX_ATTACHMENTS:
+            await media_error(
+                message,
+                current,
+                f"В черновике уже {MAX_ATTACHMENTS} файлов. Удалите один.",
+            )
+            return
+        try:
+            upload = await download_attachment(message)
+        except AttachmentRejected as error:
+            await media_error(message, current, str(error))
+            return
+
+        caption = (message.caption or "").strip()
+        if current is None or (not current.description and caption):
+            draft = await describe(
+                ReceiveLeadRequest(user_id, message.from_user.username, text=caption),
+                current,
+            )
+        else:
+            draft = current
+        await save_and_show(
+            message, user_id, draft, editing=current is not None, upload=upload
+        )
+
+    @router.message(F.animation | F.audio | F.video_note | F.sticker)
+    async def unsupported_media(message: Message) -> None:
+        current = await receive_lead.current(message.chat.id, message.from_user.id)
+        await media_error(
+            message,
+            current,
+            f"Формат файла не поддерживается. Подойдут {SUPPORTED_FORMATS}.",
+        )
+
+    @router.callback_query(F.data.regexp(r"^draft:[0-9a-f]{32}:[a-z_0-9]+$"))
     async def draft_action(query: CallbackQuery) -> None:
         if not isinstance(query.message, Message):
             await query.answer("Откройте черновик командой /draft.")
@@ -239,6 +334,29 @@ def draft_router(receive_lead: ReceiveLead) -> Router:
             deleted = await receive_lead.cancel(chat_id, user_id, token)
             await query.answer()
             await message.answer("Оформление отменено." if deleted else STALE_REPLY)
+            return
+
+        if action == "add_file":
+            await query.answer()
+            await message.answer(
+                "Отправьте скриншот или видео в этот чат. "
+                f"До {MAX_ATTACHMENTS} файлов, каждый не больше 20 МБ."
+            )
+            return
+        if action.startswith("remove_"):
+            index = action.removeprefix("remove_")
+            if (
+                len(index) != 1
+                or not index.isdigit()
+                or not 1 <= int(index) <= len(draft.attachments)
+            ):
+                await query.answer(STALE_REPLY)
+                return
+            item = draft.attachments[int(index) - 1]
+            await query.answer()
+            await save_and_show(
+                message, user_id, draft, editing=True, remove_attachment=item.id
+            )
             return
 
         field = draft.pending

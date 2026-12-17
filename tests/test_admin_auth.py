@@ -7,6 +7,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
 
 import pytest
 from aiohttp import CookieJar
@@ -24,6 +25,7 @@ from lead_intake.adapters.admin_auth import SESSION_SECONDS, AdminAuth
 from lead_intake.adapters.telegram_login import CALLBACK_PATH, TelegramLogin
 from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.domain.access import Permission, Role, User
+from lead_intake.domain.attachment import Attachment
 from lead_intake.domain.lead import Category, MessageKind, Status
 from lead_intake.domain.lead_message import LeadMessage
 
@@ -35,6 +37,8 @@ LEAD_ID = "00000000-0000-0000-0000-000000000001"
 EDIT_PATH = f"/leads/{LEAD_ID}"
 CHAT_PATH = f"{EDIT_PATH}/chat"
 ASSIGNMENT_PATH = f"{EDIT_PATH}/assignment"
+FILE_ID = UUID("00000000-0000-0000-0000-000000000057")
+PHOTO_ID = UUID("00000000-0000-0000-0000-000000000058")
 
 
 @pytest.fixture
@@ -79,6 +83,7 @@ def admin_app(monkeypatch):
         )
     )
     chat_history = {}
+    attachments = {}
 
     def store_message(lead_id, author_id, role, body, request_id):
         messages = chat_history.setdefault(lead_id, {})
@@ -127,13 +132,53 @@ def admin_app(monkeypatch):
                 ),
                 add=AsyncMock(side_effect=store_message),
             ),
+            attachments=SimpleNamespace(
+                list_leads=AsyncMock(
+                    side_effect=lambda lead_ids: {
+                        lead_id: [
+                            item
+                            for (owner, _), (item, _) in attachments.items()
+                            if owner == lead_id
+                        ]
+                        for lead_id in lead_ids
+                    }
+                ),
+                list_lead=AsyncMock(
+                    side_effect=lambda lead_id: [
+                        item
+                        for (owner, _), (item, _) in attachments.items()
+                        if owner == lead_id
+                    ]
+                ),
+                get_lead=AsyncMock(
+                    side_effect=lambda lead_id, item_id: attachments.get(
+                        (lead_id, item_id), (None, None)
+                    )[0]
+                ),
+                read_lead=AsyncMock(
+                    side_effect=lambda lead_id, item_id, start, stop: attachments[
+                        lead_id, item_id
+                    ][1][start:stop]
+                ),
+            ),
             commit=AsyncMock(),
         )
 
     monkeypatch.setattr(admin, "PostgresUnitOfWork", uow)
 
     @asynccontextmanager
-    async def connected(*, voice=False):
+    async def connected(*, voice=False, files=False):
+        if files:
+            data = b"\x00\x00\x00\x18ftypisom"
+            attachments[LEAD_ID, FILE_ID] = (
+                Attachment(FILE_ID, "Демо.mp4", "video/mp4", len(data)),
+                data,
+            )
+            photo = b"\xff\xd8\xffimage"
+            attachments[LEAD_ID, PHOTO_ID] = (
+                Attachment(PHOTO_ID, "Скриншот.jpg", "image/jpeg", len(photo)),
+                photo,
+            )
         if voice:
             list_leads.return_value = [
                 replace(
@@ -220,6 +265,7 @@ def test_voice_card_and_audio_access(admin_app, monkeypatch):
             leads=SimpleNamespace(
                 get=AsyncMock(side_effect=lambda _: list_leads.return_value[0])
             ),
+            attachments=SimpleNamespace(list_leads=AsyncMock(return_value={})),
             commit=AsyncMock(),
         )
 
@@ -251,6 +297,56 @@ def test_voice_card_and_audio_access(admin_app, monkeypatch):
             audio = await client.get(path, headers={"Range": "bytes=0-3"})
             assert audio.status == 206 and await audio.read() == b"OggS"
             download.assert_awaited_once_with("voice-id", timeout=30)
+
+    asyncio.run(scenario())
+
+
+def test_attachment_uses_lead_access_and_supports_video_ranges(admin_app):
+    connected, list_leads, _ = admin_app
+    other_lead = replace(
+        list_leads.return_value[0], id="00000000-0000-0000-0000-000000000002"
+    )
+    list_leads.return_value.append(other_lead)
+    path = f"{EDIT_PATH}/attachments/{FILE_ID}"
+
+    async def scenario():
+        async with connected(files=True) as owner:
+            assert (await owner.get(path, allow_redirects=False)).status == 303
+            await login(owner, GUEST_ID)
+            page = await owner.get(CHAT_PATH)
+            html = await page.text()
+            assert "Демо.mp4" in html and f'<video src="{path}"' in html
+            photo_url = f"{EDIT_PATH}/attachments/{PHOTO_ID}"
+            assert f'<img src="{photo_url}"' in html
+            dashboard = await owner.get("/")
+            cards = await dashboard.text()
+            assert f'<img src="{photo_url}"' in cards
+            assert cards.count("Скриншот.jpg") == 1
+            assert f"/leads/{other_lead.id}/attachments/{PHOTO_ID}" not in cards
+            image = await owner.get(photo_url)
+            assert image.status == 200 and image.headers["Content-Type"] == "image/jpeg"
+            assert (
+                await owner.get(f"/leads/{other_lead.id}/attachments/{FILE_ID}")
+            ).status == 404
+            head = await owner.head(path)
+            assert head.status == 200 and head.headers["Content-Length"] == "12"
+            chunk = await owner.get(path, headers={"Range": "bytes=4-7"})
+            assert chunk.status == 206 and await chunk.read() == b"ftyp"
+            assert chunk.headers["Content-Type"] == "video/mp4"
+            assert (
+                await owner.get(path, headers={"Range": "bytes=20-30"})
+            ).status == 416
+        async with connected() as manager:
+            await login(manager, MANAGER_ID)
+            result = await manager.get(path + "?download=1")
+            assert result.status == 200
+            assert result.headers["Content-Disposition"].startswith("attachment;")
+        async with connected() as other:
+            await login(other, 104)
+            assert (await other.get(path)).status == 404
+            assert (
+                await other.get(f"{EDIT_PATH}/attachments/{PHOTO_ID}")
+            ).status == 404
 
     asyncio.run(scenario())
 

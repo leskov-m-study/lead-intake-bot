@@ -7,6 +7,7 @@ from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
 from lead_intake.application.lead_details import extract_details
 from lead_intake.application.ports import Classifier, Transcriber, UnitOfWork
 from lead_intake.application.storage_errors import LeadSaveError
+from lead_intake.domain.attachment import AttachmentUpload
 from lead_intake.domain.lead import Category, Lead, MessageKind
 from lead_intake.domain.lead_draft import LeadDraft
 
@@ -49,12 +50,23 @@ class ReceiveLead:
     async def current(self, chat_id: int, user_id: int) -> LeadDraft | None:
         try:
             async with self._uow_factory() as uow:
-                return await uow.drafts.get(chat_id, user_id)
+                draft = await uow.drafts.get(chat_id, user_id)
+                if draft is None:
+                    return None
+                items = await uow.attachments.list_draft(chat_id, user_id)
+                return replace(draft, attachments=items)
         except Exception as error:
             raise LeadSaveError("Could not read draft") from error
 
     async def save(
-        self, chat_id: int, user_id: int, draft: LeadDraft, *, editing: bool = False
+        self,
+        chat_id: int,
+        user_id: int,
+        draft: LeadDraft,
+        *,
+        editing: bool = False,
+        upload: AttachmentUpload | None = None,
+        remove_attachment: UUID | None = None,
     ) -> LeadDraft | None:
         previous_token = draft.token if editing else None
         if editing:
@@ -63,6 +75,15 @@ class ReceiveLead:
             async with self._uow_factory() as uow:
                 if not await uow.drafts.save(chat_id, user_id, draft, previous_token):
                     return None
+                if upload is not None:
+                    await uow.attachments.add(chat_id, user_id, upload)
+                if remove_attachment is not None:
+                    await uow.attachments.remove(chat_id, user_id, remove_attachment)
+                if upload is not None or remove_attachment is not None:
+                    draft = replace(
+                        draft,
+                        attachments=await uow.attachments.list_draft(chat_id, user_id),
+                    )
                 await uow.commit()
         except Exception as error:
             raise LeadSaveError("Could not save draft") from error
@@ -81,13 +102,8 @@ class ReceiveLead:
         lead_id = str(UUID(hex=token))
         try:
             async with self._uow_factory() as uow:
-                draft = await uow.drafts.get(chat_id, user_id)
-                if (
-                    draft is None
-                    or draft.token != token
-                    or draft.pending is not None
-                    or not await uow.drafts.delete(chat_id, user_id, token)
-                ):
+                draft = await uow.drafts.get(chat_id, user_id, for_update=True)
+                if draft is None or draft.token != token or draft.pending is not None:
                     # A retry after a committed confirmation can recover its receipt.
                     lead = await uow.leads.get(lead_id)
                     if lead is not None and lead.telegram_user_id == user_id:
@@ -108,6 +124,8 @@ class ReceiveLead:
                     lead_id=lead_id,
                 )
                 await uow.leads.add(lead)
+                await uow.attachments.confirm(chat_id, user_id, lead.id)
+                await uow.drafts.delete(chat_id, user_id, token)
                 await uow.commit()
         except Exception as error:
             raise LeadSaveError("Could not confirm lead") from error

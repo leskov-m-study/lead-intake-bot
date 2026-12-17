@@ -13,6 +13,7 @@ from lead_intake.application.transcription_errors import (
 )
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
 from lead_intake.application.use_cases.register_user import RegisterUser
+from lead_intake.domain.attachment import MAX_ATTACHMENT_BYTES
 from lead_intake.domain.lead import Category, MessageKind, Status
 
 ADMIN_ID = 101
@@ -25,6 +26,22 @@ def telegram(monkeypatch):
     monkeypatch.setattr(CallbackQuery, "answer", AsyncMock())
     drafts = {}
     leads = {}
+    draft_files = {}
+    lead_files = {}
+
+    def download(file_id, *, destination, timeout):
+        types = {
+            "photo-id": b"\xff\xd8\xffimage",
+            "video-id": b"\x00\x00\x00\x18ftypisom",
+            "document-id": b"%PDF-1.7",
+        }
+        if file_id not in types:
+            raise OSError("test download failed")
+        destination.write(types[file_id])
+        destination.seek(0)
+        return destination
+
+    monkeypatch.setattr(Bot, "download", AsyncMock(side_effect=download))
 
     def save(chat, user, draft, previous_token):
         current = drafts.get((chat, user))
@@ -38,7 +55,19 @@ def telegram(monkeypatch):
         if current is None or current.token != token:
             return False
         del drafts[chat, user]
+        draft_files.pop((chat, user), None)
         return True
+
+    def add_file(chat, user, upload):
+        draft_files.setdefault((chat, user), {})[upload.attachment.id] = (
+            upload.attachment
+        )
+
+    def remove_file(chat, user, file_id):
+        draft_files.get((chat, user), {}).pop(file_id, None)
+
+    def confirm_files(chat, user, lead_id):
+        lead_files[lead_id] = draft_files.pop((chat, user), {})
 
     repository = AsyncMock(
         add=AsyncMock(side_effect=lambda lead: leads.update({lead.id: lead})),
@@ -48,9 +77,26 @@ def telegram(monkeypatch):
         leads=repository,
         users=AsyncMock(),
         drafts=AsyncMock(
-            get=AsyncMock(side_effect=lambda chat, user: drafts.get((chat, user))),
+            get=AsyncMock(
+                side_effect=lambda chat, user, for_update=False: drafts.get(
+                    (chat, user)
+                )
+            ),
             save=AsyncMock(side_effect=save),
             delete=AsyncMock(side_effect=delete),
+        ),
+        attachments=AsyncMock(
+            list_draft=AsyncMock(
+                side_effect=lambda chat, user: tuple(
+                    draft_files.get((chat, user), {}).values()
+                )
+            ),
+            list_lead=AsyncMock(
+                side_effect=lambda lead_id: list(lead_files.get(lead_id, {}).values())
+            ),
+            add=AsyncMock(side_effect=add_file),
+            remove=AsyncMock(side_effect=remove_file),
+            confirm=AsyncMock(side_effect=confirm_files),
         ),
     )
     uow.__aenter__.return_value = uow
@@ -193,6 +239,83 @@ def test_cancel_invalidates_old_confirmation_button(telegram):
 
 
 VOICE = {"file_id": "voice-id", "file_unique_id": "unique-id", "duration": 3}
+PHOTO = [
+    {"file_id": "photo-id", "file_unique_id": "photo", "width": 640, "height": 480}
+]
+VIDEO = {
+    "file_id": "video-id",
+    "file_unique_id": "video",
+    "file_name": "demo.mp4",
+    "width": 640,
+    "height": 480,
+    "duration": 3,
+}
+
+
+def test_screenshot_and_video_keep_caption_and_confirm_only_remaining_file(telegram):
+    send, answer, uow, _, _ = telegram
+    send(photo=PHOTO, caption="Нужен сайт к пятнице, бюджет 30 тысяч рублей")
+    assert "Срок: к пятнице" in answer.call_args.args[0]
+    assert "Скриншот 1.jpg" in answer.call_args.args[0]
+    send(action="add_file")
+    assert "Отправьте скриншот или видео" in answer.call_args.args[0]
+    send(video=VIDEO)
+    assert "Скриншот 1.jpg" in answer.call_args.args[0]
+    assert "demo.mp4" in answer.call_args.args[0]
+    send(action="remove_1")
+    assert "Скриншот 1.jpg" not in answer.call_args.args[0]
+    token = answer.call_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    uow.leads.add.assert_not_awaited()
+    uow.attachments.confirm.assert_not_awaited()
+    send(action=token)
+    send(action=token)
+    uow.leads.add.assert_awaited_once()
+    lead = uow.leads.add.call_args.args[0]
+    assert lead.category is Category.WEBSITE and lead.budget == "30 тысяч рублей"
+    uow.attachments.confirm.assert_awaited_once_with(ADMIN_ID, ADMIN_ID, lead.id)
+    kept = uow.attachments.list_lead.side_effect(lead.id)
+    assert [item.name for item in kept] == ["demo.mp4"]
+
+
+def test_file_first_requires_description_and_cancel_cleans_files(telegram):
+    send, answer, uow, transcriber, _ = telegram
+    send(photo=PHOTO)
+    assert "Опишите задачу" in answer.call_args.args[0]
+    assert "Скриншот 1.jpg" in answer.call_args.args[0]
+    transcriber.transcribe.return_value = "Нужен дизайн завтра за 50 тысяч рублей"
+    send(voice=VOICE)
+    assert "Срок: завтра" in answer.call_args.args[0]
+    assert "Скриншот 1.jpg" in answer.call_args.args[0]
+    send(action="cancel")
+    assert answer.call_args.args[0] == "Оформление отменено."
+    assert not uow.attachments.list_draft.side_effect(ADMIN_ID, ADMIN_ID)
+    uow.leads.add.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("content", "error"),
+    [
+        (
+            {"video": {**VIDEO, "file_size": MAX_ATTACHMENT_BYTES + 1}},
+            "Файл слишком большой",
+        ),
+        (
+            {"document": {"file_id": "document-id", "file_unique_id": "pdf"}},
+            "Формат файла",
+        ),
+        ({"video": {**VIDEO, "file_id": "error"}}, "Не удалось скачать"),
+    ],
+)
+def test_upload_failures_preserve_files_and_current_step(telegram, content, error):
+    send, answer, uow, _, _ = telegram
+    send(text="Нужен сайт завтра")
+    send(photo=PHOTO)
+    send(**content)
+    assert error in answer.call_args_list[-2].args[0]
+    assert "Какой у вас бюджет?" in answer.call_args.args[0]
+    assert "Скриншот 1.jpg" in answer.call_args.args[0]
+    uow.attachments.add.assert_awaited_once()
+    uow.leads.add.assert_not_awaited()
 
 
 def test_receives_voice(telegram):

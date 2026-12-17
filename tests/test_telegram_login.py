@@ -92,7 +92,11 @@ def test_telegram_login(monkeypatch, failure, target):
 
         @asynccontextmanager
         async def uow(_database_url):
-            yield SimpleNamespace(users=users, commit=AsyncMock())
+            yield SimpleNamespace(
+                users=users,
+                attachments=SimpleNamespace(list_leads=AsyncMock(return_value={})),
+                commit=AsyncMock(),
+            )
 
         monkeypatch.setattr(admin, "PostgresUnitOfWork", uow)
         exchanges = []

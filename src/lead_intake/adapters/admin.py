@@ -4,6 +4,7 @@ import secrets
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from aiogram import Bot
@@ -88,7 +89,8 @@ def page(template: str, *, mini_app: bool = False, **context: object) -> web.Res
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": (
-                "default-src 'none'; style-src 'self'; media-src 'self'; "
+                "default-src 'none'; style-src 'self'; "
+                "img-src 'self'; media-src 'self'; "
                 f"{scripts}base-uri 'none'; form-action 'self'; "
                 f"frame-ancestors {frame_ancestors}"
             ),
@@ -107,6 +109,28 @@ async def mini_app_script(request: web.Request) -> web.StreamResponse:
 
 def is_mini_app(request: web.Request) -> bool:
     return request.path == MINI_APP_PATH or request.path.startswith(f"{MINI_APP_PATH}/")
+
+
+def media_range(
+    request: web.Request, size: int
+) -> tuple[int, int, int, dict[str, str]]:
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Accept-Ranges": "bytes",
+    }
+    if "Range" not in request.headers:
+        return 0, size, 200, headers
+    try:
+        start, stop, _ = request.http_range.indices(size)
+        if stop <= start:
+            raise ValueError
+    except ValueError:
+        raise web.HTTPRequestRangeNotSatisfiable(
+            headers={**headers, "Content-Range": f"bytes */{size}"}
+        ) from None
+    headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
+    return start, stop, 206, headers
 
 
 def set_mini_cookie(
@@ -254,11 +278,18 @@ def create_app(
                 CATEGORIES[lead.category],
             )).casefold()
         ]
+        attachments_by_lead = {}
+        if matches:
+            async with uow_factory() as uow:
+                attachments_by_lead = await uow.attachments.list_leads(
+                    [lead.id for lead in matches]
+                )
         notice = request.cookies.get(MINI_NOTICE_COOKIE if mini_app else NOTICE_COOKIE)
         response = page(
             "dashboard.html",
             mini_app=mini_app,
             leads=matches,
+            attachments_by_lead=attachments_by_lead,
             total=len(leads) if show_status_counts else None,
             counts=(
                 Counter(lead.status for lead in leads) if show_status_counts else None
@@ -453,26 +484,46 @@ def create_app(
         if audio is None:
             raise web.HTTPBadGateway()
         body = audio.read()
-        headers = {
-            "Cache-Control": "no-store",
-            "X-Content-Type-Options": "nosniff",
-            "Accept-Ranges": "bytes",
-        }
-        status = 200
-        if "Range" in request.headers:
-            try:
-                start, stop, _ = request.http_range.indices(len(body))
-                if stop <= start:
-                    raise ValueError
-            except ValueError:
-                raise web.HTTPRequestRangeNotSatisfiable(
-                    headers={**headers, "Content-Range": f"bytes */{len(body)}"}
-                ) from None
-            headers["Content-Range"] = f"bytes {start}-{stop - 1}/{len(body)}"
-            body = body[start:stop]
-            status = 206
+        start, stop, status, headers = media_range(request, len(body))
         return web.Response(
-            body=body, content_type="audio/ogg", headers=headers, status=status
+            body=body[start:stop],
+            content_type="audio/ogg",
+            headers=headers,
+            status=status,
+        )
+
+    async def lead_attachment(request: web.Request) -> web.Response:
+        current = require_session(request)
+        try:
+            attachment_id = UUID(request.match_info["attachment_id"])
+        except ValueError:
+            raise web.HTTPNotFound() from None
+        async with uow_factory() as uow:
+            lead, _ = await visible_lead(uow, request, current)
+            attachment = await uow.attachments.get_lead(lead.id, attachment_id)
+            if attachment is None:
+                raise web.HTTPNotFound()
+            start, stop, status, headers = media_range(request, attachment.size)
+            if request.method == "HEAD":
+                body = None
+                headers["Content-Length"] = str(stop - start)
+            else:
+                body = await uow.attachments.read_lead(
+                    lead.id, attachment_id, start, stop
+                )
+                if body is None:
+                    raise web.HTTPNotFound()
+        disposition = "attachment" if request.query.get("download") == "1" else "inline"
+        headers["Content-Disposition"] = (
+            f"{disposition}; filename*=UTF-8''{quote(attachment.name, safe='')}"
+        )
+        headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        return web.Response(
+            body=body,
+            content_type=attachment.media_type,
+            status=status,
+            headers=headers,
         )
 
     async def lead_chat(request: web.Request) -> web.Response:
@@ -480,6 +531,7 @@ def create_app(
         async with uow_factory() as uow:
             lead, permissions = await visible_lead(uow, request, current)
             messages = await uow.lead_messages.list(lead.id)
+            attachments = await uow.attachments.list_lead(lead.id)
             can_edit = Permission.EDIT_LEADS in permissions
             can_manage_users = Permission.MANAGE_USERS in permissions
             can_transfer = lead.assignee_id is not None and (
@@ -492,6 +544,7 @@ def create_app(
             mini_app=is_mini_app(request),
             lead=lead,
             messages=messages,
+            attachments=attachments,
             roles=CHAT_ROLES,
             viewer_id=current.telegram_user_id,
             request_id=uuid4().hex,
@@ -594,6 +647,10 @@ def create_app(
             web.post(lead_path, save),
             web.post(f"{lead_path}/assignment", assign_lead),
             web.get(f"{lead_path}/voice", lead_voice),
+            web.get(
+                f"{lead_path}/attachments/{{attachment_id:[a-f0-9-]{{36}}}}",
+                lead_attachment,
+            ),
             web.get(f"{lead_path}/chat", lead_chat),
             web.post(f"{lead_path}/chat", post_chat_message),
         ]

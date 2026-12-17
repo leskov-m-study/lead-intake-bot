@@ -11,12 +11,15 @@ class PostgresDraftRepository:
     def __init__(self, connection: asyncpg.Connection) -> None:
         self._connection = connection
 
-    async def get(self, chat_id: int, user_id: int) -> LeadDraft | None:
-        payload = await self._connection.fetchval(
-            "SELECT payload FROM lead_drafts WHERE chat_id=$1 AND telegram_user_id=$2",
-            chat_id,
-            user_id,
+    async def get(
+        self, chat_id: int, user_id: int, *, for_update: bool = False
+    ) -> LeadDraft | None:
+        query = (
+            "SELECT payload FROM lead_drafts WHERE chat_id=$1 AND telegram_user_id=$2"
         )
+        if for_update:
+            query += " FOR UPDATE"
+        payload = await self._connection.fetchval(query, chat_id, user_id)
         if payload is None:
             return None
         data = json.loads(payload)
@@ -29,7 +32,9 @@ class PostgresDraftRepository:
     async def save(
         self, chat_id: int, user_id: int, draft: LeadDraft, previous_token: str | None
     ) -> bool:
-        payload = json.dumps(asdict(draft), ensure_ascii=False)
+        document = asdict(draft)
+        document.pop("attachments")  # Attachment metadata comes from its own table.
+        payload = json.dumps(document, ensure_ascii=False)
         if previous_token is None:
             return bool(
                 await self._connection.fetchval(

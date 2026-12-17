@@ -1,5 +1,7 @@
 from typing import Protocol
+from uuid import UUID
 
+from lead_intake.domain.attachment import Attachment, AttachmentUpload
 from lead_intake.domain.lead import Category, Lead, Status
 from lead_intake.domain.lead_draft import LeadDraft
 
@@ -31,17 +33,31 @@ class UserRepository(Protocol):
 
 
 class DraftRepository(Protocol):
-    async def get(self, chat_id: int, user_id: int) -> LeadDraft | None: ...
+    async def get(
+        self, chat_id: int, user_id: int, *, for_update: bool = False
+    ) -> LeadDraft | None: ...
     async def save(
         self, chat_id: int, user_id: int, draft: LeadDraft, previous_token: str | None
     ) -> bool: ...
     async def delete(self, chat_id: int, user_id: int, token: str) -> bool: ...
 
 
+class DraftAttachmentRepository(Protocol):
+    async def list_draft(
+        self, chat_id: int, user_id: int
+    ) -> tuple[Attachment, ...]: ...
+    async def add(
+        self, chat_id: int, user_id: int, upload: AttachmentUpload
+    ) -> None: ...
+    async def remove(self, chat_id: int, user_id: int, attachment_id: UUID) -> None: ...
+    async def confirm(self, chat_id: int, user_id: int, lead_id: str) -> None: ...
+
+
 class UnitOfWork(Protocol):
     leads: LeadRepository
     users: UserRepository
     drafts: DraftRepository
+    attachments: DraftAttachmentRepository
 
     async def __aenter__(self) -> "UnitOfWork": ...
     async def __aexit__(self, exc_type, exc, traceback) -> None: ...
