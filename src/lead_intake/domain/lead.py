@@ -42,6 +42,8 @@ class Lead:
     description: str | None = None
     deadline: str | None = None
     budget: str | None = None
+    assignee_id: int | None = None
+    assignee_name: str | None = None
 
     @classmethod
     def receive(

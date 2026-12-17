@@ -9,6 +9,14 @@ from lead_intake.infrastructure.persistence.postgres_lead_messages import (
 )
 from lead_intake.infrastructure.persistence.postgres_users import PostgresUserRepository
 
+LEAD_WITH_ASSIGNEE = """
+    SELECT leads.*,
+           coalesce(assignee.display_name, '@' || assignee.username,
+                    assignee.telegram_user_id::text) AS assignee_name
+    FROM leads
+    LEFT JOIN users AS assignee ON assignee.telegram_user_id=leads.assignee_id
+"""
+
 
 class PostgresLeadRepository:
     def __init__(self, connection: asyncpg.Connection) -> None:
@@ -38,7 +46,7 @@ class PostgresLeadRepository:
 
     async def get(self, lead_id: str) -> Lead | None:
         row = await self._connection.fetchrow(
-            "SELECT * FROM leads WHERE id=$1", lead_id
+            LEAD_WITH_ASSIGNEE + " WHERE leads.id=$1", lead_id
         )
         return self._lead(row) if row else None
 
@@ -46,14 +54,29 @@ class PostgresLeadRepository:
         self, status: Status | None = None, *, telegram_user_id: int | None = None
     ) -> list[Lead]:
         rows = await self._connection.fetch(
-            """SELECT * FROM leads
+            LEAD_WITH_ASSIGNEE
+            + """
             WHERE ($1::text IS NULL OR status = $1)
-              AND ($2::bigint IS NULL OR telegram_user_id = $2)
+              AND ($2::bigint IS NULL OR leads.telegram_user_id = $2)
             ORDER BY created_at DESC""",
             status,
             telegram_user_id,
         )
         return [self._lead(row) for row in rows]
+
+    async def assign(
+        self, lead_id: str, manager_id: int, expected_assignee_id: int | None
+    ) -> bool:
+        return bool(
+            await self._connection.fetchval(
+                """UPDATE leads SET assignee_id=$2
+            WHERE id=$1 AND assignee_id IS NOT DISTINCT FROM $3
+            RETURNING true""",
+                lead_id,
+                manager_id,
+                expected_assignee_id,
+            )
+        )
 
     async def update_details(
         self,
@@ -104,6 +127,8 @@ class PostgresLeadRepository:
             description=row["description"],
             deadline=row["deadline"],
             budget=row["budget"],
+            assignee_id=row["assignee_id"],
+            assignee_name=row.get("assignee_name"),
         )
 
 

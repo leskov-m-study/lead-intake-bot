@@ -49,7 +49,9 @@ def create_dispatcher(
         if message.chat.type == ChatType.PRIVATE and message.from_user is not None:
             try:
                 await register_user.execute(
-                    message.from_user.id, message.from_user.username
+                    message.from_user.id,
+                    message.from_user.username,
+                    message.from_user.full_name,
                 )
             except UserRegistrationError:
                 logger.exception("Could not register Telegram user")

@@ -19,7 +19,15 @@ leads = sa.Table(
     sa.Column("description", sa.Text()),
     sa.Column("deadline", sa.Text()),
     sa.Column("budget", sa.Text()),
+    sa.Column(
+        "assignee_id",
+        sa.BigInteger(),
+        sa.ForeignKey(
+            "users.telegram_user_id", ondelete="SET NULL", name="fk_leads_assignee"
+        ),
+    ),
 )
+sa.Index("ix_leads_assignee_id", leads.c.assignee_id)
 
 lead_drafts = sa.Table(
     "lead_drafts",
@@ -66,6 +74,7 @@ users = sa.Table(
         "telegram_user_id", sa.BigInteger(), primary_key=True, autoincrement=False
     ),
     sa.Column("username", sa.Text()),
+    sa.Column("display_name", sa.Text()),
     sa.CheckConstraint("telegram_user_id > 0", name="ck_users_positive_telegram_id"),
 )
 roles = sa.Table("roles", metadata, sa.Column("name", sa.Text(), primary_key=True))

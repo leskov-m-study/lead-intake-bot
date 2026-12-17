@@ -19,6 +19,8 @@ class LeadDTO:
     description: str | None = None
     deadline: str | None = None
     budget: str | None = None
+    assignee_id: int | None = None
+    assignee_name: str | None = None
 
     @classmethod
     def from_entity(cls, lead: Lead) -> "LeadDTO":
@@ -36,4 +38,6 @@ class LeadDTO:
             description=lead.description,
             deadline=lead.deadline,
             budget=lead.budget,
+            assignee_id=lead.assignee_id,
+            assignee_name=lead.assignee_name,
         )

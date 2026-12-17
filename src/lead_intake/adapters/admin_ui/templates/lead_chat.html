@@ -9,6 +9,14 @@
     <h1>Заявка #{{ lead.id[:8] }}</h1>
   </header>
 
+  {% if assignment_result == "saved" %}
+    <p class="notice notice--success" role="status">Ответственный назначен.</p>
+  {% elif assignment_result == "conflict" %}
+    <p class="notice notice--warning" role="status">
+      Заявка уже изменилась. Актуальный ответственный указан в карточке.
+    </p>
+  {% endif %}
+
   <section class="queue queue-list" aria-label="Детали заявки">
     {% set viewing_chat = true %}
     {% include "lead_card.html" %}

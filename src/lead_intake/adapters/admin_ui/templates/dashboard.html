@@ -34,20 +34,30 @@
     </header>
 
     <nav class="stats" aria-label="Фильтр по статусу">
-      <a class="stat stat--all" href="{{ dashboard_url ~ '?' ~ ({'q': query}|urlencode) if query else dashboard_url }}"
+      <a class="stat stat--all" href="{{ dashboard_url }}{% if query or assignment %}?{{ {'q': query, 'assignment': assignment}|urlencode }}{% endif %}"
          {% if not selected_status %}aria-current="true"{% endif %}>
         <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>Все заявки</span>
         {% if show_status_counts %}<strong>{{ total }}</strong>{% endif %}
       </a>
       {% for status, label in statuses.items() %}
         <a class="stat status--{{ status.value }}"
-           href="{{ dashboard_url }}?{{ {'status': status.value, 'q': query}|urlencode }}"
+           href="{{ dashboard_url }}?{{ {'status': status.value, 'q': query, 'assignment': assignment}|urlencode }}"
            {% if selected_status == status.value %}aria-current="true"{% endif %}>
           <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>{{ label }}</span>
           {% if show_status_counts %}<strong>{{ counts[status] }}</strong>{% endif %}
         </a>
       {% endfor %}
     </nav>
+
+    {% if assignment_filters %}
+      <nav class="assignment-filters" aria-label="Фильтр по ответственному">
+        {% for value, label in assignment_filters.items() %}
+          <a class="button button--secondary"
+             href="{{ dashboard_url }}?{{ {'status': selected_status, 'q': query, 'assignment': value}|urlencode }}"
+             {% if assignment == value %}aria-current="true"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+    {% endif %}
 
     {% if result == "saved" %}
       <p class="notice notice--success" role="status">Заявка обновлена.</p>
@@ -83,6 +93,7 @@
         </div>
         <form class="search" method="get" action="{{ dashboard_url }}" role="search">
           {% if selected_status %}<input type="hidden" name="status" value="{{ selected_status }}">{% endif %}
+          {% if assignment %}<input type="hidden" name="assignment" value="{{ assignment }}">{% endif %}
           <label class="search-field">
             <span class="search-icon" aria-hidden="true"></span>
             <span class="sr-only">Поиск по заявкам</span>
@@ -98,7 +109,7 @@
         {% else %}
           <div class="empty">
             <span class="empty-icon" aria-hidden="true"><span class="inbox-icon"></span></span>
-            {% if query or selected_status %}
+            {% if query or selected_status or assignment %}
               <h3>Заявки не найдены</h3>
               <p>Попробуйте другой запрос или сбросьте фильтры.</p>
               <a class="button button--secondary" href="{{ dashboard_url }}">Сбросить фильтры</a>

@@ -373,6 +373,10 @@ input::placeholder { color: #65647d; }
 }
 
 .lead-chat-link { margin: .25rem 0 .45rem; }
+.lead-assignee { margin-top: .55rem; overflow-wrap: anywhere; }
+.claim-form { margin: .35rem 0 .55rem; }
+.assignment-filters { display: flex; flex-wrap: wrap; gap: .45rem; }
+.assignment-filters [aria-current="true"] { border-color: var(--accent); color: var(--accent); }
 .chat-panel { padding-block: 1.25rem; scroll-margin-top: 1rem; }
 .chat-history { display: grid; gap: .65rem; margin: .9rem 0; padding: 0; list-style: none; }
 .chat-entry {

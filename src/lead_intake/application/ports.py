@@ -22,7 +22,12 @@ class LeadRepository(Protocol):
 
 
 class UserRepository(Protocol):
-    async def register(self, telegram_user_id: int, username: str | None) -> None: ...
+    async def register(
+        self,
+        telegram_user_id: int,
+        username: str | None,
+        display_name: str | None = None,
+    ) -> None: ...
 
 
 class DraftRepository(Protocol):

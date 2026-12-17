@@ -23,16 +23,18 @@ from lead_intake.adapters.admin import (
 from lead_intake.adapters.admin_auth import SESSION_SECONDS, AdminAuth
 from lead_intake.adapters.telegram_login import CALLBACK_PATH, TelegramLogin
 from lead_intake.application.dto.lead import LeadDTO
-from lead_intake.domain.access import Permission
+from lead_intake.domain.access import Permission, Role, User
 from lead_intake.domain.lead import Category, MessageKind, Status
 from lead_intake.domain.lead_message import LeadMessage
 
 GUEST_ID = 101
 ADMIN_ID = 102
 MANAGER_ID = 103
+COLLEAGUE_ID = 105
 LEAD_ID = "00000000-0000-0000-0000-000000000001"
 EDIT_PATH = f"/leads/{LEAD_ID}"
 CHAT_PATH = f"{EDIT_PATH}/chat"
+ASSIGNMENT_PATH = f"{EDIT_PATH}/assignment"
 
 
 @pytest.fixture
@@ -62,6 +64,14 @@ def admin_app(monkeypatch):
     grants = {
         ADMIN_ID: frozenset(Permission),
         MANAGER_ID: frozenset({Permission.READ_LEADS, Permission.EDIT_LEADS}),
+        COLLEAGUE_ID: frozenset({Permission.READ_LEADS, Permission.EDIT_LEADS}),
+    }
+    managers = {
+        item.telegram_user_id: item
+        for item in (
+            User(MANAGER_ID, None, frozenset({Role.MANAGER}), "Первый менеджер"),
+            User(COLLEAGUE_ID, "teammate", frozenset({Role.MANAGER})),
+        )
     }
     permissions = AsyncMock(
         side_effect=lambda user: grants.get(
@@ -77,10 +87,25 @@ def admin_app(monkeypatch):
             LeadMessage(author_id, f"user{author_id}", role, body, datetime.now(UTC)),
         )
 
+    def assign(lead_id, manager_id, expected_assignee_id):
+        for index, item in enumerate(list_leads.return_value):
+            if item.id == lead_id and item.assignee_id == expected_assignee_id:
+                list_leads.return_value[index] = replace(
+                    item,
+                    assignee_id=manager_id,
+                    assignee_name=managers[manager_id].label,
+                )
+                return True
+        return False
+
     @asynccontextmanager
     async def uow(_database_url):
         yield SimpleNamespace(
-            users=SimpleNamespace(permissions=permissions),
+            users=SimpleNamespace(
+                permissions=permissions,
+                lock_manager=AsyncMock(side_effect=lambda user: user in managers),
+                list_managers=AsyncMock(return_value=list(managers.values())),
+            ),
             leads=SimpleNamespace(
                 get=AsyncMock(
                     side_effect=lambda lead_id: next(
@@ -91,7 +116,8 @@ def admin_app(monkeypatch):
                         ),
                         None,
                     )
-                )
+                ),
+                assign=AsyncMock(side_effect=assign),
             ),
             lead_messages=SimpleNamespace(
                 list=AsyncMock(
@@ -296,6 +322,112 @@ def test_chat_is_shared_per_lead_and_requires_access(admin_app):
             csrf = csrf_token(await dashboard.text())
             blocked = await other_user.post(CHAT_PATH, data={**data, "csrf": csrf})
             assert blocked.status == 404
+
+    asyncio.run(scenario())
+
+
+def test_assignment_claim_transfer_and_filters(admin_app):
+    connected, list_leads, _ = admin_app
+    list_leads.return_value[0] = replace(
+        list_leads.return_value[0],
+        description="Сайт для кофейни",
+        status=Status.IN_PROGRESS,
+    )
+    other_lead = replace(
+        list_leads.return_value[0],
+        id="00000000-0000-0000-0000-000000000002",
+        description="Сайт для магазина",
+    )
+    list_leads.return_value.append(other_lead)
+
+    async def open_chat(client):
+        return await (await client.get(CHAT_PATH)).text()
+
+    async def assignment(client, html, action, **data):
+        return await client.post(
+            ASSIGNMENT_PATH,
+            allow_redirects=False,
+            data={"csrf": csrf_token(html), "action": action, **data},
+        )
+
+    async def scenario():
+        async with (
+            connected() as manager,
+            connected() as colleague,
+            connected() as admin_client,
+            connected() as customer,
+        ):
+            for client, user in (
+                (manager, MANAGER_ID),
+                (colleague, COLLEAGUE_ID),
+                (admin_client, ADMIN_ID),
+                (customer, GUEST_ID),
+            ):
+                await login(client, user)
+            manager_page = await open_chat(manager)
+            colleague_page = await open_chat(colleague)
+            customer_page = await open_chat(customer)
+            assert "Не назначен" in manager_page and "Взять заявку" in manager_page
+            assert "Взять заявку" not in customer_page
+            assert (await assignment(customer, customer_page, "claim")).status == 403
+            assert (await assignment(manager, manager_page, "claim")).status == 303
+            lost = await assignment(colleague, colleague_page, "claim")
+            assert (
+                lost.status == 303
+                and "assignment_result=conflict" in lost.headers["Location"]
+            )
+            visible_winner = await colleague.get(lost.headers["Location"])
+            assert "Первый менеджер" in await visible_winner.text()
+            mine = await (
+                await manager.get("/?assignment=mine&status=in_progress")
+            ).text()
+            free = await (await manager.get("/?assignment=unassigned")).text()
+            assert "Сайт для кофейни" in mine and "Сайт для магазина" not in mine
+            assert "Сайт для магазина" in free and "Сайт для кофейни" not in free
+
+            manager_page = await open_chat(manager)
+            assert "Передать заявку" in manager_page
+            assert "Передать заявку" not in await open_chat(colleague)
+            transfer = {
+                "manager_id": str(COLLEAGUE_ID),
+                "expected_assignee_id": str(MANAGER_ID),
+            }
+            denied = await assignment(
+                colleague, await open_chat(colleague), "transfer", **transfer
+            )
+            assert denied.status == 403
+            invalid = await assignment(
+                manager,
+                manager_page,
+                "transfer",
+                **{**transfer, "manager_id": str(GUEST_ID)},
+            )
+            assert invalid.status == 400
+            assert (
+                await assignment(manager, manager_page, "transfer", **transfer)
+            ).status == 303
+            handed_over = await open_chat(colleague)
+            assert "@teammate" in handed_over and "Сайт для кофейни" in handed_over
+            assert "В работе" in handed_over and "Передать заявку" in handed_over
+            assert "Передать заявку" not in await open_chat(manager)
+            stale = await assignment(
+                admin_client,
+                await open_chat(admin_client),
+                "transfer",
+                manager_id=str(MANAGER_ID),
+                expected_assignee_id=str(MANAGER_ID),
+            )
+            assert "assignment_result=conflict" in stale.headers["Location"]
+            restored = await assignment(
+                admin_client,
+                await open_chat(admin_client),
+                "transfer",
+                manager_id=str(MANAGER_ID),
+                expected_assignee_id=str(COLLEAGUE_ID),
+            )
+            assert restored.status == 303 and "Первый менеджер" in await open_chat(
+                customer
+            )
 
     asyncio.run(scenario())
 

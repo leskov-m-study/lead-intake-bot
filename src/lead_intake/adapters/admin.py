@@ -59,6 +59,11 @@ CHAT_ROLES = {
     Role.MANAGER: "Менеджер",
     Role.ADMIN: "Администратор",
 }
+ASSIGNMENT_FILTERS = {
+    "": "Все заявки",
+    "mine": "Мои заявки",
+    "unassigned": "Без ответственного",
+}
 UI_DIRECTORY = Path(__file__).with_name("admin_ui")
 TEMPLATES = Environment(
     loader=FileSystemLoader(UI_DIRECTORY / "templates"),
@@ -220,6 +225,15 @@ def create_app(
             if can_read_metrics
             else []
         )
+        assignment = request.query.get("assignment", "")
+        if not can_read_all_leads or assignment not in ASSIGNMENT_FILTERS:
+            assignment = ""
+        if assignment == "mine":
+            leads = [
+                lead for lead in leads if lead.assignee_id == current.telegram_user_id
+            ]
+        elif assignment == "unassigned":
+            leads = [lead for lead in leads if lead.assignee_id is None]
         query = request.query.get("q", "").strip()
         selected_status = request.query.get("status", "")
         if selected_status not in STATUSES:
@@ -236,6 +250,7 @@ def create_app(
                 lead.transcription or lead.original_text,
                 lead.deadline or "",
                 lead.budget or "",
+                lead.assignee_name or "",
                 CATEGORIES[lead.category],
             )).casefold()
         ]
@@ -249,11 +264,17 @@ def create_app(
                 Counter(lead.status for lead in leads) if show_status_counts else None
             ),
             selected_status=selected_status,
+            assignment=assignment,
+            assignment_filters=ASSIGNMENT_FILTERS if can_read_all_leads else {},
             query=query,
             categories=CATEGORIES,
             statuses=STATUSES,
             csrf=current.csrf,
             can_edit=Permission.EDIT_LEADS in permissions,
+            can_claim=(
+                Permission.EDIT_LEADS in permissions
+                and Permission.MANAGE_USERS not in permissions
+            ),
             can_read_metrics=can_read_metrics,
             show_status_counts=show_status_counts,
             daily_activity=daily_activity,
@@ -459,6 +480,13 @@ def create_app(
         async with uow_factory() as uow:
             lead, permissions = await visible_lead(uow, request, current)
             messages = await uow.lead_messages.list(lead.id)
+            can_edit = Permission.EDIT_LEADS in permissions
+            can_manage_users = Permission.MANAGE_USERS in permissions
+            can_transfer = lead.assignee_id is not None and (
+                can_manage_users
+                or (can_edit and lead.assignee_id == current.telegram_user_id)
+            )
+            managers = await uow.users.list_managers() if can_transfer else []
         return page(
             "lead_chat.html",
             mini_app=is_mini_app(request),
@@ -473,7 +501,57 @@ def create_app(
             categories=CATEGORIES,
             statuses=STATUSES,
             can_play_voice=bool(telegram_bot_token),
-            can_manage_users=Permission.MANAGE_USERS in permissions,
+            can_manage_users=can_manage_users,
+            can_claim=can_edit and not can_manage_users,
+            transfer_targets=[
+                manager
+                for manager in managers
+                if manager.telegram_user_id != lead.assignee_id
+            ],
+            assignment_result=request.query.get("assignment_result"),
+        )
+
+    async def assign_lead(request: web.Request) -> web.StreamResponse:
+        current = require_session(request)
+        data = await form(request, current)
+        actor_id = current.telegram_user_id
+        async with uow_factory() as uow:
+            lead, permissions = await visible_lead(uow, request, current)
+            if Permission.EDIT_LEADS not in permissions:
+                raise web.HTTPForbidden()
+            action = data.get("action")
+            if action == "claim":
+                if not await uow.users.lock_manager(actor_id):
+                    raise web.HTTPForbidden()
+                updated = await uow.leads.assign(lead.id, actor_id, None)
+            elif action == "transfer":
+                is_admin = Permission.MANAGE_USERS in permissions
+                if not is_admin and (
+                    lead.assignee_id != actor_id
+                    or not await uow.users.lock_manager(actor_id)
+                ):
+                    raise web.HTTPForbidden()
+                try:
+                    target_id = int(data["manager_id"])
+                    expected = int(data["expected_assignee_id"])
+                except (KeyError, ValueError, TypeError):
+                    raise web.HTTPBadRequest(text="Выберите менеджера") from None
+                if not 0 < target_id < 2**63 or not 0 < expected < 2**63:
+                    raise web.HTTPBadRequest(text="Выберите менеджера")
+                if expected != lead.assignee_id:
+                    updated = False
+                elif not await uow.users.lock_manager(target_id):
+                    raise web.HTTPBadRequest(text="Выбранный пользователь не менеджер")
+                else:
+                    updated = await uow.leads.assign(lead.id, target_id, expected)
+            else:
+                raise web.HTTPBadRequest()
+            if updated:
+                await uow.commit()
+        prefix = MINI_APP_PATH if is_mini_app(request) else ""
+        result = "saved" if updated else "conflict"
+        raise web.HTTPSeeOther(
+            f"{prefix}/leads/{lead.id}/chat?assignment_result={result}"
         )
 
     async def post_chat_message(request: web.Request) -> web.StreamResponse:
@@ -514,6 +592,7 @@ def create_app(
             web.get(f"{prefix}/users", users_page),
             web.post(f"{prefix}/users/{{user_id:[0-9]{{1,19}}}}/manager", set_manager),
             web.post(lead_path, save),
+            web.post(f"{lead_path}/assignment", assign_lead),
             web.get(f"{lead_path}/voice", lead_voice),
             web.get(f"{lead_path}/chat", lead_chat),
             web.post(f"{lead_path}/chat", post_chat_message),

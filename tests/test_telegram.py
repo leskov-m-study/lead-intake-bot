@@ -113,7 +113,7 @@ def test_start_registers_user(telegram):
 
     send(text="/start", user_id=102)
 
-    uow.users.register.assert_awaited_once_with(102, None)
+    uow.users.register.assert_awaited_once_with(102, None, "User")
     uow.commit.assert_awaited_once()
     assert "Опишите задачу" in answer.call_args.args[0]
 

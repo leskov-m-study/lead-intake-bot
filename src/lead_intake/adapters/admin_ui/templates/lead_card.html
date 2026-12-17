@@ -21,6 +21,9 @@
       {{ lead.created_at.strftime("%d.%m.%Y %H:%M") }} UTC
     </time>
   </div>
+  <p class="lead-assignee">
+    <strong>Ответственный:</strong> {{ lead.assignee_name or lead.assignee_id or "Не назначен" }}
+  </p>
   <p class="message">{{ lead.description or lead.transcription or lead.original_text }}</p>
   {% if lead.description is not none %}
     <div class="lead-meta">
@@ -42,6 +45,30 @@
   {% if not viewing_chat %}
     <a class="button button--secondary lead-chat-link"
        href="{{ prefix }}/leads/{{ lead.id }}/chat">Открыть чат</a>
+  {% endif %}
+  {% if can_claim and lead.assignee_id is none %}
+    <form class="claim-form" method="post" action="{{ prefix }}/leads/{{ lead.id }}/assignment">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="button button--primary" name="action" value="claim"
+              type="submit">Взять заявку</button>
+    </form>
+  {% endif %}
+  {% if transfer_targets %}
+    <form class="edit-form" method="post" action="{{ prefix }}/leads/{{ lead.id }}/assignment">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="expected_assignee_id" value="{{ lead.assignee_id }}">
+      <label>
+        Новый ответственный
+        <select name="manager_id" required>
+          <option value="" selected disabled>Выберите менеджера</option>
+          {% for manager in transfer_targets %}
+            <option value="{{ manager.telegram_user_id }}">{{ manager.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="button button--secondary" name="action" value="transfer"
+              type="submit">Передать заявку</button>
+    </form>
   {% endif %}
   {% if can_edit %}
     <details class="lead-edit">

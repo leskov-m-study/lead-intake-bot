@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncpg
 
 from lead_intake.domain.access import Permission, Role, User
@@ -19,13 +21,24 @@ class PostgresUserRepository:
             permission for permission in Permission if permission in (names or ())
         )
 
-    async def register(self, telegram_user_id: int, username: str | None) -> None:
+    async def register(
+        self,
+        telegram_user_id: int,
+        username: str | None,
+        display_name: str | None = None,
+    ) -> None:
         await self._connection.execute(
-            """INSERT INTO users (telegram_user_id, username) VALUES ($1, $2)
+            """INSERT INTO users (telegram_user_id, username, display_name)
+            VALUES ($1, $2, $3)
             ON CONFLICT (telegram_user_id)
-            DO UPDATE SET username = EXCLUDED.username""",
+            DO UPDATE SET username = EXCLUDED.username,
+                          display_name = coalesce(
+                              EXCLUDED.display_name, users.display_name
+                          )
+            """,
             telegram_user_id,
             username,
+            display_name,
         )
         await self._connection.execute(
             """INSERT INTO user_roles (telegram_user_id, role_name)
@@ -76,6 +89,34 @@ class PostgresUserRepository:
             for row in rows
         ]
 
+    async def list_managers(self) -> list[User]:
+        rows = await self._connection.fetch(
+            """SELECT telegram_user_id, username, display_name
+            FROM users JOIN user_roles USING (telegram_user_id)
+            WHERE role_name=$1
+            ORDER BY coalesce(display_name, username), telegram_user_id""",
+            Role.MANAGER,
+        )
+        return [
+            User(
+                row["telegram_user_id"],
+                row["username"],
+                frozenset({Role.MANAGER}),
+                row["display_name"],
+            )
+            for row in rows
+        ]
+
+    async def lock_manager(self, telegram_user_id: int) -> bool:
+        return bool(
+            await self._connection.fetchval(
+                """SELECT true FROM user_roles
+            WHERE telegram_user_id=$1 AND role_name=$2 FOR KEY SHARE""",
+                telegram_user_id,
+                Role.MANAGER,
+            )
+        )
+
     async def set_manager(self, telegram_user_id: int, enabled: bool) -> bool:
         is_guest = await self._connection.fetchval(
             """SELECT count(*) FILTER (WHERE role_name = $2) = 1
@@ -95,9 +136,15 @@ class PostgresUserRepository:
                 Role.MANAGER,
             )
         else:
-            await self._connection.execute(
-                "DELETE FROM user_roles WHERE telegram_user_id = $1 AND role_name = $2",
+            removed = await self._connection.fetchval(
+                """DELETE FROM user_roles WHERE telegram_user_id=$1 AND role_name=$2
+                RETURNING true""",
                 telegram_user_id,
                 Role.MANAGER,
             )
+            if removed:
+                await self._connection.execute(
+                    "UPDATE leads SET assignee_id=NULL WHERE assignee_id=$1",
+                    telegram_user_id,
+                )
         return True
