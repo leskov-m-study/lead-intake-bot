@@ -1,6 +1,12 @@
 import asyncpg
 
 from lead_intake.domain.lead import Category, Lead, MessageKind, Status
+from lead_intake.infrastructure.persistence.postgres_drafts import (
+    PostgresDraftRepository,
+)
+from lead_intake.infrastructure.persistence.postgres_lead_messages import (
+    PostgresLeadMessageRepository,
+)
 from lead_intake.infrastructure.persistence.postgres_users import PostgresUserRepository
 
 
@@ -12,8 +18,9 @@ class PostgresLeadRepository:
         await self._connection.execute(
             """INSERT INTO leads (
                 id, telegram_user_id, username, original_text, message_kind,
-                category, status, created_at, voice_file_id, transcription
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)""",
+                category, status, created_at, voice_file_id, transcription,
+                description, deadline, budget
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)""",
             lead.id,
             lead.telegram_user_id,
             lead.username,
@@ -24,7 +31,16 @@ class PostgresLeadRepository:
             lead.created_at,
             lead.voice_file_id,
             lead.transcription,
+            lead.description,
+            lead.deadline,
+            lead.budget,
         )
+
+    async def get(self, lead_id: str) -> Lead | None:
+        row = await self._connection.fetchrow(
+            "SELECT * FROM leads WHERE id=$1", lead_id
+        )
+        return self._lead(row) if row else None
 
     async def list(
         self, status: Status | None = None, *, telegram_user_id: int | None = None
@@ -85,6 +101,9 @@ class PostgresLeadRepository:
             created_at=row["created_at"],
             voice_file_id=row["voice_file_id"],
             transcription=row["transcription"],
+            description=row["description"],
+            deadline=row["deadline"],
+            budget=row["budget"],
         )
 
 
@@ -93,6 +112,8 @@ class PostgresUnitOfWork:
         self._database_url = database_url
         self.leads: PostgresLeadRepository
         self.users: PostgresUserRepository
+        self.drafts: PostgresDraftRepository
+        self.lead_messages: PostgresLeadMessageRepository
         self._transaction_open = False
 
     async def __aenter__(self) -> "PostgresUnitOfWork":
@@ -106,6 +127,8 @@ class PostgresUnitOfWork:
         self._transaction_open = True
         self.leads = PostgresLeadRepository(self._connection)
         self.users = PostgresUserRepository(self._connection)
+        self.drafts = PostgresDraftRepository(self._connection)
+        self.lead_messages = PostgresLeadMessageRepository(self._connection)
         return self
 
     async def __aexit__(self, exc_type, exc, traceback) -> None:

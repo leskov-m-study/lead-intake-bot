@@ -39,6 +39,9 @@ class Lead:
     created_at: datetime
     voice_file_id: str | None = None
     transcription: str | None = None
+    description: str | None = None
+    deadline: str | None = None
+    budget: str | None = None
 
     @classmethod
     def receive(
@@ -50,9 +53,14 @@ class Lead:
         category: Category,
         voice_file_id: str | None = None,
         transcription: str | None = None,
+        *,
+        description: str | None = None,
+        deadline: str | None = None,
+        budget: str | None = None,
+        lead_id: str | None = None,
     ) -> "Lead":
         return cls(
-            id=str(uuid4()),
+            id=lead_id or str(uuid4()),
             telegram_user_id=telegram_user_id,
             username=username,
             original_text=original_text,
@@ -62,4 +70,7 @@ class Lead:
             created_at=datetime.now(UTC),
             voice_file_id=voice_file_id,
             transcription=transcription,
+            description=description,
+            deadline=deadline,
+            budget=budget,
         )

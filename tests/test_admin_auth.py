@@ -3,6 +3,7 @@ import re
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -24,11 +25,14 @@ from lead_intake.adapters.telegram_login import CALLBACK_PATH, TelegramLogin
 from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.domain.access import Permission
 from lead_intake.domain.lead import Category, MessageKind, Status
+from lead_intake.domain.lead_message import LeadMessage
 
 GUEST_ID = 101
 ADMIN_ID = 102
+MANAGER_ID = 103
 LEAD_ID = "00000000-0000-0000-0000-000000000001"
 EDIT_PATH = f"/leads/{LEAD_ID}"
+CHAT_PATH = f"{EDIT_PATH}/chat"
 
 
 @pytest.fixture
@@ -55,23 +59,73 @@ def admin_app(monkeypatch):
     monkeypatch.setattr(
         telegram, "finish", AsyncMock(side_effect=lambda _, _state, code: int(code))
     )
+    grants = {
+        ADMIN_ID: frozenset(Permission),
+        MANAGER_ID: frozenset({Permission.READ_LEADS, Permission.EDIT_LEADS}),
+    }
     permissions = AsyncMock(
-        side_effect=lambda user_id: frozenset(
-            Permission if user_id == ADMIN_ID else {Permission.READ_OWN_LEADS}
+        side_effect=lambda user: grants.get(
+            user, frozenset({Permission.READ_OWN_LEADS})
         )
     )
+    chat_history = {}
+
+    def store_message(lead_id, author_id, role, body, request_id):
+        messages = chat_history.setdefault(lead_id, {})
+        messages.setdefault(
+            (author_id, request_id),
+            LeadMessage(author_id, f"user{author_id}", role, body, datetime.now(UTC)),
+        )
 
     @asynccontextmanager
     async def uow(_database_url):
         yield SimpleNamespace(
-            users=SimpleNamespace(permissions=permissions), commit=AsyncMock()
+            users=SimpleNamespace(permissions=permissions),
+            leads=SimpleNamespace(
+                get=AsyncMock(
+                    side_effect=lambda lead_id: next(
+                        (
+                            item
+                            for item in list_leads.return_value
+                            if item.id == lead_id
+                        ),
+                        None,
+                    )
+                )
+            ),
+            lead_messages=SimpleNamespace(
+                list=AsyncMock(
+                    side_effect=lambda lead_id: list(
+                        chat_history.get(lead_id, {}).values()
+                    )
+                ),
+                add=AsyncMock(side_effect=store_message),
+            ),
+            commit=AsyncMock(),
         )
 
     monkeypatch.setattr(admin, "PostgresUnitOfWork", uow)
 
     @asynccontextmanager
-    async def connected():
-        app = create_app(None, telegram_login=telegram)
+    async def connected(*, voice=False):
+        if voice:
+            list_leads.return_value = [
+                replace(
+                    lead,
+                    telegram_user_id=ADMIN_ID,
+                    message_kind=MessageKind.VOICE,
+                    voice_file_id="voice-id",
+                    transcription="Оригинальная расшифровка",
+                    description="Подтверждённое описание",
+                    deadline="до пятницы",
+                    budget="50 000 ₽",
+                )
+            ]
+        app = create_app(
+            None,
+            telegram_login=telegram,
+            telegram_bot_token="123456:test" if voice else None,
+        )
         async with TestServer(app) as server:
             jar = CookieJar(unsafe=True, treat_as_secure_origin=server.make_url("/"))
             async with TestClient(server, cookie_jar=jar) as client:
@@ -118,6 +172,130 @@ def test_anonymous_requests_cannot_access_leads(admin_app):
             assert response.status == 303
             list_leads.assert_not_awaited()
             edit_lead.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+def test_voice_card_and_audio_access(admin_app, monkeypatch):
+    connected, list_leads, _ = admin_app
+
+    @asynccontextmanager
+    async def uow(_database_url):
+        yield SimpleNamespace(
+            users=SimpleNamespace(
+                permissions=AsyncMock(
+                    side_effect=lambda user_id: (
+                        {Permission.READ_LEADS}
+                        if user_id == ADMIN_ID
+                        else {Permission.READ_OWN_LEADS}
+                    )
+                )
+            ),
+            leads=SimpleNamespace(
+                get=AsyncMock(side_effect=lambda _: list_leads.return_value[0])
+            ),
+            commit=AsyncMock(),
+        )
+
+    monkeypatch.setattr(admin, "PostgresUnitOfWork", uow)
+    download = AsyncMock(return_value=BytesIO(b"OggS-audio"))
+    monkeypatch.setattr(admin.Bot, "download", download)
+
+    async def scenario():
+        path = f"{EDIT_PATH}/voice"
+        async with connected(voice=True) as client:
+            anonymous = await client.get(path, allow_redirects=False)
+            assert anonymous.status == 303
+            await login(client, GUEST_ID)
+            denied = await client.get(path)
+            assert denied.status == 404
+            download.assert_not_awaited()
+        async with connected(voice=True) as client:
+            await login(client, ADMIN_ID)
+            dashboard = await client.get("/")
+            html = await dashboard.text()
+            assert "<audio controls" in html
+            for value in (
+                "Подтверждённое описание",
+                "Оригинальная расшифровка",
+                "до пятницы",
+                "50 000 ₽",
+            ):
+                assert value in html
+            audio = await client.get(path, headers={"Range": "bytes=0-3"})
+            assert audio.status == 206 and await audio.read() == b"OggS"
+            download.assert_awaited_once_with("voice-id", timeout=30)
+
+    asyncio.run(scenario())
+
+
+def test_chat_is_shared_per_lead_and_requires_access(admin_app):
+    connected, list_leads, _ = admin_app
+    own_other = replace(
+        list_leads.return_value[0], id="00000000-0000-0000-0000-000000000002"
+    )
+    list_leads.return_value.append(own_other)
+    other_path = f"/leads/{own_other.id}/chat"
+    question = "Нужен ли приём оплаты?"
+    reply = "<b>Да</b>, нужна оплата картой."
+
+    def chat_form(html, body):
+        return {
+            "body": body,
+            "csrf": csrf_token(html),
+            "request_id": re.search(r'name="request_id" value="([a-f0-9]+)"', html)[1],
+        }
+
+    async def scenario():
+        async with connected() as manager:
+            await login(manager, MANAGER_ID)
+            page = await manager.get(CHAT_PATH)
+            empty = await page.text()
+            assert page.status == 200 and "Сообщений пока нет" in empty
+            data = chat_form(empty, question)
+            assert (
+                await manager.post(CHAT_PATH, data=data, allow_redirects=False)
+            ).status == 303
+            assert (
+                await manager.post(CHAT_PATH, data=data, allow_redirects=False)
+            ).status == 303
+
+        async with connected() as owner:
+            await login(owner, GUEST_ID)
+            drawer = await owner.get(CHAT_PATH)
+            history = await drawer.text()
+            assert history.count(question) == 1
+            assert f"Менеджер @user{MANAGER_ID}" in history
+            assert "UTC</time>" in history
+            data = chat_form(history, reply)
+            assert (
+                await owner.post(
+                    CHAT_PATH, data={**data, "csrf": "invalid"}, allow_redirects=False
+                )
+            ).status == 403
+            submitted = await owner.post(CHAT_PATH, data=data, allow_redirects=False)
+            assert submitted.status == 303
+            assert submitted.headers["Location"] == f"{CHAT_PATH}#chat"
+            for path in (other_path, "/"):
+                page = await owner.get(path)
+                assert question not in await page.text()
+
+        async with connected() as admin_client:
+            await login(admin_client, ADMIN_ID)
+            page = await admin_client.get(CHAT_PATH)
+            history = await page.text()
+            escaped = "&lt;b&gt;Да&lt;/b&gt;, нужна оплата картой."
+            assert history.index(question) < history.index(escaped)
+            assert f"Клиент @user{GUEST_ID}" in history
+            assert reply not in history
+
+        async with connected() as other_user:
+            await login(other_user, 104)
+            assert (await other_user.get(CHAT_PATH)).status == 404
+            dashboard = await other_user.get("/")
+            csrf = csrf_token(await dashboard.text())
+            blocked = await other_user.post(CHAT_PATH, data={**data, "csrf": csrf})
+            assert blocked.status == 404
 
     asyncio.run(scenario())
 

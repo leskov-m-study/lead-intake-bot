@@ -319,7 +319,7 @@ button, summary { cursor: pointer; }
   content: "";
 }
 
-input, select, .button {
+input, select, textarea, .button {
   min-height: 2.6rem;
   padding: .5rem .75rem;
   border: 1px solid #d5d4e4;
@@ -371,6 +371,24 @@ input::placeholder { color: #65647d; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.lead-chat-link { margin: .25rem 0 .45rem; }
+.chat-panel { padding-block: 1.25rem; scroll-margin-top: 1rem; }
+.chat-history { display: grid; gap: .65rem; margin: .9rem 0; padding: 0; list-style: none; }
+.chat-entry {
+  min-width: 0;
+  padding: .65rem .85rem;
+  border: 1px solid var(--muted-border);
+  border-radius: .65rem;
+  background: var(--surface);
+}
+.chat-entry--mine { background: #f6f5fb; }
+.chat-entry .lead-meta { justify-content: space-between; }
+.chat-entry .message { margin: .45rem 0 0; }
+.chat-empty { margin: .7rem 0; color: var(--muted); }
+.chat-form { display: grid; gap: .55rem; margin-top: 1rem; }
+.chat-form label { font-size: .9rem; font-weight: 650; }
+.chat-form textarea { width: 100%; resize: vertical; }
 
 summary::-webkit-details-marker { display: none; }
 summary::marker { content: ""; }

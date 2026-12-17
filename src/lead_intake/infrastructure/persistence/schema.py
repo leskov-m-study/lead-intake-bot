@@ -1,4 +1,5 @@
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import JSONB
 
 metadata = sa.MetaData()
 
@@ -15,7 +16,48 @@ leads = sa.Table(
     sa.Column("created_at", sa.TIMESTAMP(timezone=True), nullable=False),
     sa.Column("voice_file_id", sa.Text()),
     sa.Column("transcription", sa.Text()),
+    sa.Column("description", sa.Text()),
+    sa.Column("deadline", sa.Text()),
+    sa.Column("budget", sa.Text()),
 )
+
+lead_drafts = sa.Table(
+    "lead_drafts",
+    metadata,
+    sa.Column("chat_id", sa.BigInteger(), primary_key=True),
+    sa.Column("telegram_user_id", sa.BigInteger(), primary_key=True),
+    sa.Column("payload", JSONB(), nullable=False),
+)
+
+lead_messages = sa.Table(
+    "lead_messages",
+    metadata,
+    sa.Column("id", sa.BigInteger(), sa.Identity(), primary_key=True),
+    sa.Column(
+        "lead_id",
+        sa.Text(),
+        sa.ForeignKey("leads.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("author_id", sa.BigInteger(), nullable=False),
+    sa.Column("author_username", sa.Text()),
+    sa.Column("author_role", sa.Text(), nullable=False),
+    sa.Column("body", sa.Text(), nullable=False),
+    sa.Column("request_id", sa.Uuid(), nullable=False),
+    sa.Column(
+        "created_at",
+        sa.TIMESTAMP(timezone=True),
+        nullable=False,
+        server_default=sa.text("clock_timestamp()"),
+    ),
+    sa.UniqueConstraint(
+        "lead_id", "author_id", "request_id", name="uq_lead_message_request"
+    ),
+    sa.CheckConstraint(
+        "char_length(body) BETWEEN 1 AND 2000", name="ck_lead_message_body_length"
+    ),
+)
+sa.Index("ix_lead_messages_lead_id_id", lead_messages.c.lead_id, lead_messages.c.id)
 
 users = sa.Table(
     "users",

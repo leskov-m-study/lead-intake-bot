@@ -1,0 +1,269 @@
+import logging
+from dataclasses import replace
+
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+
+from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
+from lead_intake.application.transcription_errors import (
+    SpeechRecognitionRejected,
+    SpeechRecognitionUnavailable,
+)
+from lead_intake.application.use_cases.receive_lead import ReceiveLead
+from lead_intake.domain.lead import Category
+from lead_intake.domain.lead_draft import DraftField, LeadDraft
+
+logger = logging.getLogger(__name__)
+
+CATEGORY_LABELS = {
+    Category.DESIGN: "дизайн",
+    Category.WEBSITE: "разработка сайта",
+    Category.ONLINE_STORE: "интернет-магазин",
+    Category.CRM: "CRM",
+    Category.SEO: "SEO-продвижение",
+    Category.LANDING_PAGE: "лендинг",
+    Category.OTHER: "другой запрос",
+    Category.UNKNOWN: "ручной разбор",
+}
+QUESTIONS = {
+    DraftField.DESCRIPTION: "Напишите новое описание заявки.",
+    DraftField.CATEGORY: "Выберите категорию услуги или отправьте на ручной разбор.",
+    DraftField.DEADLINE: "К какому сроку нужна работа?",
+    DraftField.BUDGET: "Какой у вас бюджет?",
+}
+ASR_ERRORS = {
+    "unreadable_audio": "Не удалось прочитать аудио. Запишите голосовое заново.",
+    "too_long": "Голосовое должно быть не длиннее 5 минут.",
+    "no_speech": "Не удалось найти речь в голосовом сообщении.",
+    "speech_too_short": "Запись слишком короткая. Попробуйте записать фразу длиннее.",
+    "unsupported_language": "Пока распознаются только русскоязычные сообщения.",
+}
+OPTIONAL_FIELDS = {DraftField.DEADLINE, DraftField.BUDGET}
+STALE_REPLY = "Черновик изменился. Откройте актуальную версию командой /draft."
+
+
+async def show_draft(message: Message, draft: LeadDraft) -> None:
+    def button(label: str, action: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(
+            text=label, callback_data=f"draft:{draft.token}:{action}"
+        )
+
+    field = draft.pending
+    if field is None:
+        assert draft.category is not None
+        text = (
+            f"Черновик заявки\n\nОписание: {draft.description}\n"
+            f"Категория: {CATEGORY_LABELS[draft.category]}\n"
+            f"Срок: {draft.deadline or 'Пока не знаю'}\n"
+            f"Бюджет: {draft.budget or 'Пока не знаю'}"
+        )
+        rows = [
+            [button("Отправить заявку", "send")],
+            [
+                button("Изменить описание", "edit_description"),
+                button("Изменить категорию", "edit_category"),
+            ],
+            [
+                button("Изменить срок", "edit_deadline"),
+                button("Изменить бюджет", "edit_budget"),
+            ],
+        ]
+    else:
+        text = QUESTIONS[field]
+        rows = []
+        if field is DraftField.CATEGORY:
+            options = [
+                button(label, f"category_{category.value}")
+                for category, label in CATEGORY_LABELS.items()
+                if category is not Category.UNKNOWN
+            ]
+            rows.extend([options[i : i + 2] for i in range(0, len(options), 2)])
+            rows.append([button("Отправить на ручной разбор", "category_unknown")])
+        elif field in OPTIONAL_FIELDS:
+            rows.append([button("Пока не знаю", "skip")])
+        if draft.editing is not None:
+            rows.append([button("К карточке", "back")])
+    rows.append([button("Отменить оформление", "cancel")])
+    # Telegram limits each message. Keep the buttons attached to the final segment.
+    while len(text) > 1800:
+        await message.answer(text[:1800])
+        text = text[1800:]
+    await message.answer(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+def draft_router(receive_lead: ReceiveLead) -> Router:
+    router = Router()
+    router.message.filter(F.from_user)
+
+    async def save_and_show(
+        message: Message, user_id: int, draft: LeadDraft, *, editing: bool
+    ) -> None:
+        updated = await receive_lead.save(
+            message.chat.id, user_id, draft, editing=editing
+        )
+        if updated is None:
+            await message.answer(STALE_REPLY)
+        else:
+            await show_draft(message, updated)
+
+    @router.message(Command("draft"))
+    async def resume(message: Message) -> None:
+        draft = await receive_lead.current(message.chat.id, message.from_user.id)
+        if draft is None:
+            await message.answer("Черновика нет. Опишите новую задачу.")
+        else:
+            await show_draft(message, draft)
+
+    @router.message(Command("cancel"))
+    async def cancel(message: Message) -> None:
+        chat_id, user_id = message.chat.id, message.from_user.id
+        draft = await receive_lead.current(chat_id, user_id)
+        if draft is None:
+            await message.answer("Черновика нет.")
+        elif await receive_lead.cancel(chat_id, user_id, draft.token):
+            await message.answer("Оформление отменено.")
+        else:
+            await message.answer(STALE_REPLY)
+
+    @router.message(F.text)
+    async def receive_text(message: Message) -> None:
+        user_id = message.from_user.id
+        text = message.text.strip()
+        if not text:
+            return
+
+        draft = await receive_lead.current(message.chat.id, user_id)
+        if draft is None:
+            draft = await receive_lead.prepare(
+                ReceiveLeadRequest(
+                    user_id, message.from_user.username, text=message.text
+                )
+            )
+            await save_and_show(message, user_id, draft, editing=False)
+            return
+        field = draft.pending
+        if field is None:
+            await show_draft(message, draft)
+            return
+        value: str | Category
+        if field is DraftField.CATEGORY:
+            category = next(
+                (
+                    category
+                    for category, label in CATEGORY_LABELS.items()
+                    if label.casefold() == text.casefold()
+                ),
+                None,
+            )
+            category = category or await receive_lead.category(text)
+            if category is None:
+                await show_draft(message, draft)
+                return
+            value = category
+        else:
+            value = (
+                ""
+                if field in OPTIONAL_FIELDS
+                and text.casefold() in {"не знаю", "пока не знаю"}
+                else text
+            )
+        updated = replace(draft, **{field.value: value}, editing=None)
+        await save_and_show(message, user_id, updated, editing=True)
+
+    @router.message(F.voice)
+    async def receive_voice(message: Message) -> None:
+        if message.voice.duration > 300:
+            await message.answer("Голосовое должно быть не длиннее 5 минут.")
+            return
+        if message.voice.file_size and message.voice.file_size > 20 * 1024 * 1024:
+            await message.answer("Файл слишком большой. Максимальный размер — 20 МиБ.")
+            return
+        user_id = message.from_user.id
+        current = await receive_lead.current(message.chat.id, user_id)
+        if current is not None:
+            await message.answer(
+                "У вас есть черновик. Уточнения можно отправить текстом."
+            )
+            await show_draft(message, current)
+            return
+        await message.answer("🎧 Распознаю голосовое сообщение…")
+        try:
+            draft = await receive_lead.prepare(
+                ReceiveLeadRequest(
+                    user_id,
+                    message.from_user.username,
+                    voice_file_id=message.voice.file_id,
+                )
+            )
+        except SpeechRecognitionUnavailable:
+            logger.exception("Speech recognition failed")
+            await message.answer(
+                "Распознавание временно недоступно. Можно отправить заявку текстом."
+            )
+            return
+        except SpeechRecognitionRejected as error:
+            await message.answer(
+                ASR_ERRORS.get(error.reason, "Не удалось распознать речь.")
+            )
+            return
+        await save_and_show(message, user_id, draft, editing=False)
+
+    @router.callback_query(F.data.regexp(r"^draft:[0-9a-f]{32}:[a-z_]+$"))
+    async def draft_action(query: CallbackQuery) -> None:
+        if not isinstance(query.message, Message):
+            await query.answer("Откройте черновик командой /draft.")
+            return
+        message = query.message
+        chat_id, user_id = message.chat.id, query.from_user.id
+        _, token, action = query.data.split(":")
+        if action == "send":
+            lead = await receive_lead.confirm(chat_id, user_id, token)
+            await query.answer()
+            await message.answer(
+                f"Заявка №{lead.id[:8]} принята. Статус: Новая."
+                if lead
+                else STALE_REPLY
+            )
+            return
+        draft = await receive_lead.current(chat_id, user_id)
+        if draft is None or draft.token != token:
+            await query.answer(STALE_REPLY)
+            return
+        if action == "cancel":
+            deleted = await receive_lead.cancel(chat_id, user_id, token)
+            await query.answer()
+            await message.answer("Оформление отменено." if deleted else STALE_REPLY)
+            return
+
+        field = draft.pending
+        if action == "back" and draft.editing is not None:
+            updated = replace(draft, editing=None)
+        elif action == "skip" and field in OPTIONAL_FIELDS:
+            updated = replace(draft, **{field.value: ""}, editing=None)
+        elif (
+            field is DraftField.CATEGORY
+            and action.removeprefix("category_") in Category
+            and action.startswith("category_")
+        ):
+            updated = replace(
+                draft, category=Category(action.removeprefix("category_")), editing=None
+            )
+        elif (
+            field is None
+            and action.startswith("edit_")
+            and action.removeprefix("edit_") in DraftField
+        ):
+            updated = replace(draft, editing=DraftField(action.removeprefix("edit_")))
+        else:
+            await query.answer(STALE_REPLY)
+            return
+        await query.answer()
+        await save_and_show(message, user_id, updated, editing=True)
+
+    return router

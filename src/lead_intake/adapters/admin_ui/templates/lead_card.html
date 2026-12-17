@@ -21,7 +21,28 @@
       {{ lead.created_at.strftime("%d.%m.%Y %H:%M") }} UTC
     </time>
   </div>
-  <p class="message">{{ lead.transcription or lead.original_text }}</p>
+  <p class="message">{{ lead.description or lead.transcription or lead.original_text }}</p>
+  {% if lead.description is not none %}
+    <div class="lead-meta">
+      <span>Срок: {{ lead.deadline or "Не указан" }}</span>
+      <span>Бюджет: {{ lead.budget or "Не указан" }}</span>
+    </div>
+  {% endif %}
+  {% if lead.voice_file_id %}
+    {% if can_play_voice %}
+      <audio controls preload="none" src="{{ prefix }}/leads/{{ lead.id }}/voice"
+             aria-label="Исходное голосовое сообщение"></audio>
+    {% endif %}
+    {% if lead.transcription %}
+      <p class="message"><strong>Расшифровка:</strong> {{ lead.transcription }}</p>
+    {% endif %}
+  {% elif lead.description and lead.description != lead.original_text %}
+    <p class="message"><strong>Исходное сообщение:</strong> {{ lead.original_text }}</p>
+  {% endif %}
+  {% if not viewing_chat %}
+    <a class="button button--secondary lead-chat-link"
+       href="{{ prefix }}/leads/{{ lead.id }}/chat">Открыть чат</a>
+  {% endif %}
   {% if can_edit %}
     <details class="lead-edit">
       <summary class="button button--secondary">Редактировать</summary>

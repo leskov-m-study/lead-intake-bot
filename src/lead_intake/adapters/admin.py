@@ -4,7 +4,10 @@ import secrets
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from uuid import UUID, uuid4
 
+from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 from aiohttp import web
 from dotenv import load_dotenv
 from jinja2 import Environment, FileSystemLoader, select_autoescape
@@ -26,7 +29,8 @@ from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.use_cases.edit_lead import EditLead
 from lead_intake.application.use_cases.list_leads import ListLeads
 from lead_intake.domain.access import Permission, Role
-from lead_intake.domain.lead import Category, Status
+from lead_intake.domain.lead import Category, Lead, Status
+from lead_intake.domain.lead_message import MAX_MESSAGE_LENGTH
 from lead_intake.infrastructure.persistence.postgres import PostgresUnitOfWork
 
 COOKIE = "lead_admin"
@@ -49,6 +53,11 @@ STATUSES = {
     Status.IN_PROGRESS: "В работе",
     Status.DONE: "Готово",
     Status.REJECTED: "Отклонена",
+}
+CHAT_ROLES = {
+    Role.GUEST: "Клиент",
+    Role.MANAGER: "Менеджер",
+    Role.ADMIN: "Администратор",
 }
 UI_DIRECTORY = Path(__file__).with_name("admin_ui")
 TEMPLATES = Environment(
@@ -74,7 +83,7 @@ def page(template: str, *, mini_app: bool = False, **context: object) -> web.Res
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": (
-                "default-src 'none'; style-src 'self'; "
+                "default-src 'none'; style-src 'self'; media-src 'self'; "
                 f"{scripts}base-uri 'none'; form-action 'self'; "
                 f"frame-ancestors {frame_ancestors}"
             ),
@@ -116,7 +125,10 @@ def daily_lead_counts(leads: list[LeadDTO], today: date) -> list[tuple[date, int
 
 
 def create_app(
-    database_url: str | None, *, telegram_login: TelegramLogin
+    database_url: str | None,
+    *,
+    telegram_login: TelegramLogin,
+    telegram_bot_token: str | None = None,
 ) -> web.Application:
     auth = AdminAuth()
 
@@ -139,6 +151,21 @@ def create_app(
     async def session_permissions(current: AdminSession) -> frozenset[Permission]:
         async with uow_factory() as uow:
             return await uow.users.permissions(current.telegram_user_id)
+
+    async def visible_lead(
+        uow: PostgresUnitOfWork, request: web.Request, current: AdminSession
+    ) -> tuple[Lead, frozenset[Permission]]:
+        permissions = await uow.users.permissions(current.telegram_user_id)
+        lead = await uow.leads.get(request.match_info["lead_id"])
+        if lead is None or (
+            Permission.READ_LEADS not in permissions
+            and (
+                Permission.READ_OWN_LEADS not in permissions
+                or lead.telegram_user_id != current.telegram_user_id
+            )
+        ):
+            raise web.HTTPNotFound()
+        return lead, permissions
 
     async def login_token(telegram_id: int) -> str | None:
         async with uow_factory() as uow:
@@ -205,7 +232,10 @@ def create_app(
                 f"#{lead.id}",
                 f"@{lead.username}" if lead.username else "",
                 str(lead.telegram_user_id),
+                lead.description or "",
                 lead.transcription or lead.original_text,
+                lead.deadline or "",
+                lead.budget or "",
                 CATEGORIES[lead.category],
             )).casefold()
         ]
@@ -229,6 +259,7 @@ def create_app(
             daily_activity=daily_activity,
             activity_scale=max((count for _, count in daily_activity), default=0) or 1,
             can_manage_users=Permission.MANAGE_USERS in permissions,
+            can_play_voice=bool(telegram_bot_token),
             result=notice,
         )
         if notice is not None:
@@ -385,13 +416,107 @@ def create_app(
         target = f"{MINI_APP_PATH}/users" if is_mini_app(request) else "/users"
         raise web.HTTPSeeOther(target)
 
+    async def lead_voice(request: web.Request) -> web.Response:
+        current = require_session(request)
+        if not telegram_bot_token:
+            raise web.HTTPNotFound()
+        async with uow_factory() as uow:
+            lead, _ = await visible_lead(uow, request, current)
+        if not lead.voice_file_id:
+            raise web.HTTPNotFound()
+        try:
+            async with Bot(telegram_bot_token).context() as bot:
+                audio = await bot.download(lead.voice_file_id, timeout=30)
+        except (OSError, TelegramAPIError, TimeoutError):
+            raise web.HTTPBadGateway() from None
+        if audio is None:
+            raise web.HTTPBadGateway()
+        body = audio.read()
+        headers = {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Accept-Ranges": "bytes",
+        }
+        status = 200
+        if "Range" in request.headers:
+            try:
+                start, stop, _ = request.http_range.indices(len(body))
+                if stop <= start:
+                    raise ValueError
+            except ValueError:
+                raise web.HTTPRequestRangeNotSatisfiable(
+                    headers={**headers, "Content-Range": f"bytes */{len(body)}"}
+                ) from None
+            headers["Content-Range"] = f"bytes {start}-{stop - 1}/{len(body)}"
+            body = body[start:stop]
+            status = 206
+        return web.Response(
+            body=body, content_type="audio/ogg", headers=headers, status=status
+        )
+
+    async def lead_chat(request: web.Request) -> web.Response:
+        current = require_session(request)
+        async with uow_factory() as uow:
+            lead, permissions = await visible_lead(uow, request, current)
+            messages = await uow.lead_messages.list(lead.id)
+        return page(
+            "lead_chat.html",
+            mini_app=is_mini_app(request),
+            lead=lead,
+            messages=messages,
+            roles=CHAT_ROLES,
+            viewer_id=current.telegram_user_id,
+            request_id=uuid4().hex,
+            max_message_length=MAX_MESSAGE_LENGTH,
+            invalid=request.query.get("error") == "message",
+            csrf=current.csrf,
+            categories=CATEGORIES,
+            statuses=STATUSES,
+            can_play_voice=bool(telegram_bot_token),
+            can_manage_users=Permission.MANAGE_USERS in permissions,
+        )
+
+    async def post_chat_message(request: web.Request) -> web.StreamResponse:
+        current = require_session(request)
+        data = await form(request, current)
+        raw_body = data.get("body")
+        body = raw_body.strip() if isinstance(raw_body, str) else ""
+        async with uow_factory() as uow:
+            lead, permissions = await visible_lead(uow, request, current)
+            prefix = MINI_APP_PATH if is_mini_app(request) else ""
+            location = f"{prefix}/leads/{lead.id}/chat"
+            if not body or len(body) > MAX_MESSAGE_LENGTH or "\x00" in body:
+                raise web.HTTPSeeOther(f"{location}?error=message#chat")
+            raw_request_id = data.get("request_id")
+            if not isinstance(raw_request_id, str) or len(raw_request_id) != 32:
+                raise web.HTTPBadRequest()
+            try:
+                request_id = UUID(hex=raw_request_id)
+            except ValueError:
+                raise web.HTTPBadRequest() from None
+            if lead.telegram_user_id == current.telegram_user_id:
+                role = Role.GUEST
+            elif Permission.MANAGE_USERS in permissions:
+                role = Role.ADMIN
+            else:
+                role = Role.MANAGER
+            await uow.lead_messages.add(
+                lead.id, current.telegram_user_id, role, body, request_id
+            )
+            await uow.commit()
+        raise web.HTTPSeeOther(f"{location}#chat")
+
     def dashboard_routes(prefix: str) -> list[web.RouteDef]:
+        lead_path = f"{prefix}/leads/{{lead_id:[a-f0-9-]{{36}}}}"
         return [
             web.get(prefix or "/", dashboard),
             web.post(f"{prefix}/logout", logout),
             web.get(f"{prefix}/users", users_page),
             web.post(f"{prefix}/users/{{user_id:[0-9]{{1,19}}}}/manager", set_manager),
-            web.post(f"{prefix}/leads/{{lead_id:[a-f0-9-]{{36}}}}", save),
+            web.post(lead_path, save),
+            web.get(f"{lead_path}/voice", lead_voice),
+            web.get(f"{lead_path}/chat", lead_chat),
+            web.post(f"{lead_path}/chat", post_chat_message),
         ]
 
     app = web.Application(client_max_size=16 * 1024)
@@ -413,6 +538,7 @@ if __name__ == "__main__":
         create_app(
             os.getenv("DATABASE_URL"),
             telegram_login=TelegramLogin.from_environment(),
+            telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN"),
         ),
         host="0.0.0.0",
         port=8080,
