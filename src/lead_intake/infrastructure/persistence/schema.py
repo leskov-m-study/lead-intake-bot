@@ -89,6 +89,8 @@ lead_messages = sa.Table(
     sa.Column("author_role", sa.Text(), nullable=False),
     sa.Column("body", sa.Text(), nullable=False),
     sa.Column("request_id", sa.Uuid(), nullable=False),
+    sa.Column("telegram_message_id", sa.BigInteger()),
+    sa.Column("delivery_failed", sa.Boolean()),
     sa.Column(
         "created_at",
         sa.TIMESTAMP(timezone=True),
@@ -103,6 +105,7 @@ lead_messages = sa.Table(
     ),
 )
 sa.Index("ix_lead_messages_lead_id_id", lead_messages.c.lead_id, lead_messages.c.id)
+sa.Index("ix_lead_messages_telegram_message_id", lead_messages.c.telegram_message_id)
 
 users = sa.Table(
     "users",

@@ -18,6 +18,7 @@ from lead_intake.adapters.admin_auth import (
     AdminAuth,
     AdminSession,
 )
+from lead_intake.adapters.telegram.lead_chat import send_lead_message
 from lead_intake.adapters.telegram.status_notifications import (
     TelegramLeadStatusNotifier,
 )
@@ -309,6 +310,9 @@ def create_app(
             statuses=STATUSES,
             csrf=current.csrf,
             can_edit=Permission.EDIT_LEADS in permissions,
+            can_view_chat=(
+                can_read_all_leads and Permission.EDIT_LEADS in permissions
+            ),
             can_claim=(
                 Permission.EDIT_LEADS in permissions
                 and Permission.MANAGE_USERS not in permissions
@@ -533,13 +537,16 @@ def create_app(
             headers=headers,
         )
 
-    async def lead_chat(request: web.Request) -> web.Response:
+    async def lead_page(request: web.Request, *, show_chat: bool) -> web.Response:
         current = require_session(request)
         async with uow_factory() as uow:
             lead, permissions = await visible_lead(uow, request, current)
-            messages = await uow.lead_messages.list(lead.id)
-            attachments = await uow.attachments.list_lead(lead.id)
             can_edit = Permission.EDIT_LEADS in permissions
+            can_view_chat = Permission.READ_LEADS in permissions and can_edit
+            if show_chat and not can_view_chat:
+                raise web.HTTPForbidden()
+            messages = await uow.lead_messages.list(lead.id) if show_chat else []
+            attachments = await uow.attachments.list_lead(lead.id)
             can_manage_users = Permission.MANAGE_USERS in permissions
             can_transfer = lead.assignee_id is not None and (
                 can_manage_users
@@ -551,12 +558,15 @@ def create_app(
             mini_app=is_mini_app(request),
             lead=lead,
             messages=messages,
+            show_chat=show_chat,
+            can_view_chat=can_view_chat,
             attachments=attachments,
             roles=CHAT_ROLES,
             viewer_id=current.telegram_user_id,
             request_id=uuid4().hex,
             max_message_length=MAX_MESSAGE_LENGTH,
             invalid=request.query.get("error") == "message",
+            delivery_enabled=notification_bot is not None,
             csrf=current.csrf,
             categories=CATEGORIES,
             statuses=STATUSES,
@@ -570,6 +580,12 @@ def create_app(
             ],
             assignment_result=request.query.get("assignment_result"),
         )
+
+    async def lead_details(request: web.Request) -> web.Response:
+        return await lead_page(request, show_chat=False)
+
+    async def lead_chat(request: web.Request) -> web.Response:
+        return await lead_page(request, show_chat=True)
 
     async def assign_lead(request: web.Request) -> web.StreamResponse:
         current = require_session(request)
@@ -621,6 +637,10 @@ def create_app(
         body = raw_body.strip() if isinstance(raw_body, str) else ""
         async with uow_factory() as uow:
             lead, permissions = await visible_lead(uow, request, current)
+            if not {Permission.READ_LEADS, Permission.EDIT_LEADS} <= permissions:
+                raise web.HTTPForbidden()
+            if notification_bot is None:
+                raise web.HTTPServiceUnavailable(text="Отправка в Telegram недоступна")
             prefix = MINI_APP_PATH if is_mini_app(request) else ""
             location = f"{prefix}/leads/{lead.id}/chat"
             if not body or len(body) > MAX_MESSAGE_LENGTH or "\x00" in body:
@@ -632,16 +652,20 @@ def create_app(
                 request_id = UUID(hex=raw_request_id)
             except ValueError:
                 raise web.HTTPBadRequest() from None
-            if lead.telegram_user_id == current.telegram_user_id:
-                role = Role.GUEST
-            elif Permission.MANAGE_USERS in permissions:
-                role = Role.ADMIN
-            else:
-                role = Role.MANAGER
-            await uow.lead_messages.add(
+            role = (
+                Role.ADMIN if Permission.MANAGE_USERS in permissions else Role.MANAGER
+            )
+            message_id = await uow.lead_messages.add(
                 lead.id, current.telegram_user_id, role, body, request_id
             )
             await uow.commit()
+        if message_id is not None:
+            telegram_id = await send_lead_message(
+                notification_bot, lead.telegram_user_id, lead.id, body
+            )
+            async with uow_factory() as uow:
+                await uow.lead_messages.record_delivery(message_id, telegram_id)
+                await uow.commit()
         raise web.HTTPSeeOther(f"{location}#chat")
 
     def dashboard_routes(prefix: str) -> list[web.RouteDef]:
@@ -651,6 +675,7 @@ def create_app(
             web.post(f"{prefix}/logout", logout),
             web.get(f"{prefix}/users", users_page),
             web.post(f"{prefix}/users/{{user_id:[0-9]{{1,19}}}}/manager", set_manager),
+            web.get(lead_path, lead_details),
             web.post(lead_path, save),
             web.post(f"{lead_path}/assignment", assign_lead),
             web.get(f"{lead_path}/voice", lead_voice),

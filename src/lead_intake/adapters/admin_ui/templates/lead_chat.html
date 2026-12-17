@@ -22,6 +22,7 @@
     {% include "lead_card.html" %}
   </section>
 
+  {% if show_chat %}
   <section class="queue queue-list chat-panel" id="chat" aria-labelledby="chat-title">
     <h2 id="chat-title">Переписка</h2>
     {% if messages %}
@@ -33,6 +34,9 @@
               <time datetime="{{ item.created_at.isoformat() }}">{{ item.created_at.strftime("%d.%m.%Y %H:%M") }} UTC</time>
             </header>
             <p class="message">{{ item.body }}</p>
+            {% if item.delivery_failed %}
+              <p class="notice notice--warning">Не удалось доставить в Telegram.</p>
+            {% endif %}
           </li>
         {% endfor %}
       </ol>
@@ -44,6 +48,7 @@
         Введите сообщение длиной от 1 до {{ max_message_length }} символов.
       </p>
     {% endif %}
+    {% if delivery_enabled %}
     <form class="chat-form" method="post" enctype="multipart/form-data"
           action="{{ prefix }}/leads/{{ lead.id }}/chat">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -51,8 +56,12 @@
       <label for="chat-body">Сообщение</label>
       <textarea id="chat-body" name="body" rows="3" maxlength="{{ max_message_length }}"
                 required></textarea>
-      <button class="button button--primary" type="submit">Отправить</button>
+      <button class="button button--primary" type="submit">Отправить в Telegram</button>
     </form>
+    {% else %}
+      <p class="notice notice--warning">Отправка в Telegram недоступна.</p>
+    {% endif %}
   </section>
+  {% endif %}
 </main>
 {% endblock %}

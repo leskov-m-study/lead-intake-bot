@@ -13,3 +13,4 @@ class LeadMessage:
     author_role: Role
     body: str
     created_at: datetime
+    delivery_failed: bool | None = None

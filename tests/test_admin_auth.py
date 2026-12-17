@@ -87,10 +87,13 @@ def admin_app(monkeypatch):
 
     def store_message(lead_id, author_id, role, body, request_id):
         messages = chat_history.setdefault(lead_id, {})
-        messages.setdefault(
-            (author_id, request_id),
-            LeadMessage(author_id, f"user{author_id}", role, body, datetime.now(UTC)),
+        key = (author_id, request_id)
+        if key in messages:
+            return None
+        messages[key] = LeadMessage(
+            author_id, f"user{author_id}", role, body, datetime.now(UTC)
         )
+        return sum(len(items) for items in chat_history.values())
 
     def assign(lead_id, manager_id, expected_assignee_id):
         for index, item in enumerate(list_leads.return_value):
@@ -131,6 +134,7 @@ def admin_app(monkeypatch):
                     )
                 ),
                 add=AsyncMock(side_effect=store_message),
+                record_delivery=AsyncMock(),
             ),
             attachments=SimpleNamespace(
                 list_leads=AsyncMock(
@@ -167,7 +171,7 @@ def admin_app(monkeypatch):
     monkeypatch.setattr(admin, "PostgresUnitOfWork", uow)
 
     @asynccontextmanager
-    async def connected(*, voice=False, files=False):
+    async def connected(*, voice=False, files=False, with_telegram=False):
         if files:
             data = b"\x00\x00\x00\x18ftypisom"
             attachments[LEAD_ID, FILE_ID] = (
@@ -195,7 +199,7 @@ def admin_app(monkeypatch):
         app = create_app(
             None,
             telegram_login=telegram,
-            telegram_bot_token="123456:test" if voice else None,
+            telegram_bot_token="123456:test" if voice or with_telegram else None,
         )
         async with TestServer(app) as server:
             jar = CookieJar(unsafe=True, treat_as_secure_origin=server.make_url("/"))
@@ -313,7 +317,7 @@ def test_attachment_uses_lead_access_and_supports_video_ranges(admin_app):
         async with connected(files=True) as owner:
             assert (await owner.get(path, allow_redirects=False)).status == 303
             await login(owner, GUEST_ID)
-            page = await owner.get(CHAT_PATH)
+            page = await owner.get(EDIT_PATH)
             html = await page.text()
             assert "Демо.mp4" in html and f'<video src="{path}"' in html
             photo_url = f"{EDIT_PATH}/attachments/{PHOTO_ID}"
@@ -351,73 +355,64 @@ def test_attachment_uses_lead_access_and_supports_video_ranges(admin_app):
     asyncio.run(scenario())
 
 
-def test_chat_is_shared_per_lead_and_requires_access(admin_app):
+def test_only_staff_can_use_web_chat_and_post_sends_to_telegram(admin_app, monkeypatch):
     connected, list_leads, _ = admin_app
+    transport = AsyncMock(return_value=SimpleNamespace(message_id=321))
+    monkeypatch.setattr(admin.Bot, "send_message", transport)
     own_other = replace(
         list_leads.return_value[0], id="00000000-0000-0000-0000-000000000002"
     )
     list_leads.return_value.append(own_other)
-    other_path = f"/leads/{own_other.id}/chat"
     question = "Нужен ли приём оплаты?"
-    reply = "<b>Да</b>, нужна оплата картой."
-
-    def chat_form(html, body):
-        return {
-            "body": body,
-            "csrf": csrf_token(html),
-            "request_id": re.search(r'name="request_id" value="([a-f0-9]+)"', html)[1],
-        }
 
     async def scenario():
-        async with connected() as manager:
+        async with connected(with_telegram=True) as manager:
             await login(manager, MANAGER_ID)
             page = await manager.get(CHAT_PATH)
             empty = await page.text()
             assert page.status == 200 and "Сообщений пока нет" in empty
-            data = chat_form(empty, question)
-            assert (
-                await manager.post(CHAT_PATH, data=data, allow_redirects=False)
-            ).status == 303
-            assert (
-                await manager.post(CHAT_PATH, data=data, allow_redirects=False)
-            ).status == 303
+            data = {
+                "body": question,
+                "csrf": csrf_token(empty),
+                "request_id": re.search(
+                    r'name="request_id" value="([a-f0-9]+)"', empty
+                )[1],
+            }
+            for _ in range(2):
+                response = await manager.post(
+                    CHAT_PATH, data=data, allow_redirects=False
+                )
+                assert response.status == 303
+            transport.assert_awaited_once()
+            assert transport.call_args.args[0] == GUEST_ID
+            assert question in transport.call_args.args[1]
+            assert transport.call_args.kwargs["reply_markup"].force_reply
 
-        async with connected() as owner:
+        async with connected(with_telegram=True) as owner:
             await login(owner, GUEST_ID)
-            drawer = await owner.get(CHAT_PATH)
-            history = await drawer.text()
+            dashboard = await (await owner.get("/")).text()
+            assert "Открыть заявку" in dashboard and "Открыть чат" not in dashboard
+            assert (await owner.get(CHAT_PATH)).status == 403
+            details = await owner.get(EDIT_PATH)
+            assert details.status == 200 and question not in await details.text()
+            blocked = await owner.post(
+                CHAT_PATH, data={**data, "csrf": csrf_token(dashboard)}
+            )
+            assert blocked.status == 403
+
+        async with connected(with_telegram=True) as admin_client:
+            await login(admin_client, ADMIN_ID)
+            history = await (await admin_client.get(CHAT_PATH)).text()
             assert history.count(question) == 1
             assert f"Менеджер @user{MANAGER_ID}" in history
             assert "UTC</time>" in history
-            data = chat_form(history, reply)
-            assert (
-                await owner.post(
-                    CHAT_PATH, data={**data, "csrf": "invalid"}, allow_redirects=False
-                )
-            ).status == 403
-            submitted = await owner.post(CHAT_PATH, data=data, allow_redirects=False)
-            assert submitted.status == 303
-            assert submitted.headers["Location"] == f"{CHAT_PATH}#chat"
-            for path in (other_path, "/"):
-                page = await owner.get(path)
-                assert question not in await page.text()
+            second = await admin_client.get(f"/leads/{own_other.id}/chat")
+            assert question not in await second.text()
 
-        async with connected() as admin_client:
-            await login(admin_client, ADMIN_ID)
-            page = await admin_client.get(CHAT_PATH)
-            history = await page.text()
-            escaped = "&lt;b&gt;Да&lt;/b&gt;, нужна оплата картой."
-            assert history.index(question) < history.index(escaped)
-            assert f"Клиент @user{GUEST_ID}" in history
-            assert reply not in history
-
-        async with connected() as other_user:
+        async with connected(with_telegram=True) as other_user:
             await login(other_user, 104)
             assert (await other_user.get(CHAT_PATH)).status == 404
-            dashboard = await other_user.get("/")
-            csrf = csrf_token(await dashboard.text())
-            blocked = await other_user.post(CHAT_PATH, data={**data, "csrf": csrf})
-            assert blocked.status == 404
+        transport.assert_awaited_once()
 
     asyncio.run(scenario())
 
@@ -462,7 +457,7 @@ def test_assignment_claim_transfer_and_filters(admin_app):
                 await login(client, user)
             manager_page = await open_chat(manager)
             colleague_page = await open_chat(colleague)
-            customer_page = await open_chat(customer)
+            customer_page = await (await customer.get(EDIT_PATH)).text()
             assert "Не назначен" in manager_page and "Взять заявку" in manager_page
             assert "Взять заявку" not in customer_page
             assert (await assignment(customer, customer_page, "claim")).status == 403
@@ -521,9 +516,8 @@ def test_assignment_claim_transfer_and_filters(admin_app):
                 manager_id=str(MANAGER_ID),
                 expected_assignee_id=str(COLLEAGUE_ID),
             )
-            assert restored.status == 303 and "Первый менеджер" in await open_chat(
-                customer
-            )
+            assert restored.status == 303
+            assert "Первый менеджер" in await (await customer.get(EDIT_PATH)).text()
 
     asyncio.run(scenario())
 

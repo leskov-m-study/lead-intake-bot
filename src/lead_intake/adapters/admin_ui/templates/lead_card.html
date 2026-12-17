@@ -69,8 +69,13 @@
     </section>
   {% endif %}
   {% if not viewing_chat %}
-    <a class="button button--secondary lead-chat-link"
-       href="{{ prefix }}/leads/{{ lead.id }}/chat">Открыть чат</a>
+    {% if can_view_chat %}
+      <a class="button button--secondary lead-chat-link"
+         href="{{ prefix }}/leads/{{ lead.id }}/chat">Открыть чат</a>
+    {% else %}
+      <a class="button button--secondary lead-chat-link"
+         href="{{ prefix }}/leads/{{ lead.id }}">Открыть заявку</a>
+    {% endif %}
   {% endif %}
   {% if can_claim and lead.assignee_id is none %}
     <form class="claim-form" method="post" action="{{ prefix }}/leads/{{ lead.id }}/assignment">

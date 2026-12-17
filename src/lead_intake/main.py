@@ -31,6 +31,7 @@ async def run() -> None:
         list_leads=application.list_leads,
         change_lead_status=application.change_lead_status,
         register_user=application.register_user,
+        reply_to_lead=application.reply_to_lead,
     )
     if settings.web_telegram_redirect_uri:
         url = urljoin(settings.web_telegram_redirect_uri, MINI_APP_PATH)

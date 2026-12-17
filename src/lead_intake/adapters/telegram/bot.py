@@ -7,12 +7,14 @@ from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import ErrorEvent, Message
 
 from lead_intake.adapters.telegram.drafts import CATEGORY_LABELS, draft_router
+from lead_intake.adapters.telegram.lead_chat import lead_chat_router
 from lead_intake.application.dto.lead import LeadDTO
 from lead_intake.application.storage_errors import LeadSaveError, UserRegistrationError
 from lead_intake.application.use_cases.change_lead_status import ChangeLeadStatus
 from lead_intake.application.use_cases.list_leads import ListLeads
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
 from lead_intake.application.use_cases.register_user import RegisterUser
+from lead_intake.application.use_cases.reply_to_lead import ReplyToLead
 from lead_intake.domain.lead import MessageKind, Status
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,7 @@ def create_dispatcher(
     list_leads: ListLeads,
     change_lead_status: ChangeLeadStatus,
     register_user: RegisterUser,
+    reply_to_lead: ReplyToLead | None = None,
 ) -> Dispatcher:
     dispatcher = Dispatcher(events_isolation=SimpleEventIsolation())
 
@@ -104,6 +107,8 @@ def create_dispatcher(
             else "Формат: /status ID new|in_progress|done|rejected"
         )
 
+    if reply_to_lead is not None:
+        dispatcher.include_router(lead_chat_router(reply_to_lead))
     dispatcher.include_router(draft_router(receive_lead))
     return dispatcher
 

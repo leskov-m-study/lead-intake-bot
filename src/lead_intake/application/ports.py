@@ -1,6 +1,7 @@
 from typing import Protocol
 from uuid import UUID
 
+from lead_intake.domain.access import Role
 from lead_intake.domain.attachment import Attachment, AttachmentUpload
 from lead_intake.domain.lead import Category, Lead, Status
 from lead_intake.domain.lead_draft import LeadDraft
@@ -59,11 +60,21 @@ class DraftAttachmentRepository(Protocol):
     async def confirm(self, chat_id: int, user_id: int, lead_id: str) -> None: ...
 
 
+class LeadMessageRepository(Protocol):
+    async def add(
+        self, lead_id: str, author_id: int, role: Role, text: str, request_id: UUID
+    ) -> int | None: ...
+    async def find_telegram_lead(
+        self, user_id: int, reply_to_id: int
+    ) -> str | None: ...
+
+
 class UnitOfWork(Protocol):
     leads: LeadRepository
     users: UserRepository
     drafts: DraftRepository
     attachments: DraftAttachmentRepository
+    lead_messages: LeadMessageRepository
 
     async def __aenter__(self) -> "UnitOfWork": ...
     async def __aexit__(self, exc_type, exc, traceback) -> None: ...

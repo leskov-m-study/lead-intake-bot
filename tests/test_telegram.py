@@ -13,6 +13,8 @@ from lead_intake.application.transcription_errors import (
 )
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
 from lead_intake.application.use_cases.register_user import RegisterUser
+from lead_intake.application.use_cases.reply_to_lead import ReplyToLead
+from lead_intake.domain.access import Role
 from lead_intake.domain.attachment import MAX_ATTACHMENT_BYTES
 from lead_intake.domain.lead import Category, MessageKind, Status
 
@@ -98,6 +100,10 @@ def telegram(monkeypatch):
             remove=AsyncMock(side_effect=remove_file),
             confirm=AsyncMock(side_effect=confirm_files),
         ),
+        lead_messages=AsyncMock(
+            find_telegram_lead=AsyncMock(return_value=None),
+            add=AsyncMock(return_value=1),
+        ),
     )
     uow.__aenter__.return_value = uow
     uow.commit = AsyncMock()
@@ -109,6 +115,7 @@ def telegram(monkeypatch):
         list_leads,
         AsyncMock(),
         RegisterUser(lambda: uow),
+        ReplyToLead(lambda: uow),
     )
 
     def send(*, chat_type="private", user_id=ADMIN_ID, action=None, **content):
@@ -162,6 +169,29 @@ def test_start_registers_user(telegram):
     uow.users.register.assert_awaited_once_with(102, None, "User")
     uow.commit.assert_awaited_once()
     assert "Опишите задачу" in answer.call_args.args[0]
+
+
+def test_reply_to_manager_stays_in_conversation(telegram):
+    send, answer, uow, _, _ = telegram
+    leader = "b110b679-0000-0000-0000-000000000001"
+    uow.lead_messages.find_telegram_lead.return_value = leader
+    reply_to = {
+        "message_id": 321,
+        "date": 1700000000,
+        "chat": {"id": ADMIN_ID, "type": "private"},
+        "from": {"id": 123456, "first_name": "Lead Bot", "is_bot": True},
+        "text": "Сообщение по заявке №b110b679\n\nНужна ли оплата картой?",
+    }
+    send(text="Да, нужна", reply_to_message=reply_to)
+    uow.lead_messages.find_telegram_lead.assert_awaited_once_with(ADMIN_ID, 321)
+    assert uow.lead_messages.add.call_args.args[:4] == (
+        leader,
+        ADMIN_ID,
+        Role.GUEST,
+        "Да, нужна",
+    )
+    uow.drafts.save.assert_not_awaited()
+    assert "Ответ по заявке №b110b679 передан" in answer.call_args.args[0]
 
 
 def test_complete_details_show_card_and_confirm_only_once(telegram):
