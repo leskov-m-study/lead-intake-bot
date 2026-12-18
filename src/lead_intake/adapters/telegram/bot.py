@@ -1,34 +1,24 @@
 import logging
 
-from aiogram import Dispatcher, F
+from aiogram import Dispatcher
 from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandObject, ExceptionTypeFilter
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import ErrorEvent, Message
 
+from lead_intake.adapters.telegram.drafts import CATEGORY_LABELS, draft_router
+from lead_intake.adapters.telegram.lead_chat import lead_chat_router
 from lead_intake.application.dto.lead import LeadDTO
-from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
 from lead_intake.application.storage_errors import LeadSaveError, UserRegistrationError
-from lead_intake.application.transcription_errors import (
-    SpeechRecognitionRejected,
-    SpeechRecognitionUnavailable,
-)
 from lead_intake.application.use_cases.change_lead_status import ChangeLeadStatus
 from lead_intake.application.use_cases.list_leads import ListLeads
 from lead_intake.application.use_cases.receive_lead import ReceiveLead
 from lead_intake.application.use_cases.register_user import RegisterUser
-from lead_intake.domain.lead import Category, MessageKind, Status
+from lead_intake.application.use_cases.reply_to_lead import ReplyToLead
+from lead_intake.domain.lead import MessageKind, Status
 
 logger = logging.getLogger(__name__)
 
-CATEGORY_LABELS = {
-    Category.DESIGN: "дизайн",
-    Category.WEBSITE: "разработка сайта",
-    Category.ONLINE_STORE: "интернет-магазин",
-    Category.CRM: "CRM",
-    Category.SEO: "SEO-продвижение",
-    Category.LANDING_PAGE: "лендинг",
-    Category.OTHER: "другой запрос",
-}
 REQUEST_EXAMPLES = (
     "Опишите задачу: дизайн, разработка сайта или интернет-магазина, CRM, "
     "SEO-продвижение либо лендинг. Например: «Нужен лендинг для школы английского». "
@@ -42,23 +32,29 @@ def create_dispatcher(
     list_leads: ListLeads,
     change_lead_status: ChangeLeadStatus,
     register_user: RegisterUser,
+    reply_to_lead: ReplyToLead | None = None,
 ) -> Dispatcher:
-    dispatcher = Dispatcher()
+    dispatcher = Dispatcher(events_isolation=SimpleEventIsolation())
 
-    @dispatcher.errors(
-        ExceptionTypeFilter(LeadSaveError),
-        F.update.message.as_("message"),
-    )
-    async def lead_save_failed(event: ErrorEvent, message: Message) -> None:
-        logger.error("Could not save lead", exc_info=event.exception)
-        await message.answer("Не удалось подтвердить приём заявки. Попробуйте позже.")
+    @dispatcher.errors(ExceptionTypeFilter(LeadSaveError))
+    async def lead_save_failed(event: ErrorEvent) -> None:
+        logger.error("Could not process lead draft", exc_info=event.exception)
+        callback = event.update.callback_query
+        if callback is not None:
+            await callback.answer("Не удалось обработать заявку. Попробуйте ещё раз.")
+        elif event.update.message is not None:
+            await event.update.message.answer(
+                "Не удалось обработать заявку. Попробуйте ещё раз или откройте /draft."
+            )
 
     @dispatcher.message(Command("start"))
     async def start(message: Message) -> None:
         if message.chat.type == ChatType.PRIVATE and message.from_user is not None:
             try:
                 await register_user.execute(
-                    message.from_user.id, message.from_user.username
+                    message.from_user.id,
+                    message.from_user.username,
+                    message.from_user.full_name,
                 )
             except UserRegistrationError:
                 logger.exception("Could not register Telegram user")
@@ -111,72 +107,9 @@ def create_dispatcher(
             else "Формат: /status ID new|in_progress|done|rejected"
         )
 
-    @dispatcher.message(F.text)
-    async def receive_text(message: Message) -> None:
-        lead = await receive_lead.execute(
-            ReceiveLeadRequest(
-                telegram_user_id=message.from_user.id,
-                username=message.from_user.username,
-                text=message.text,
-            )
-        )
-        if lead is None:
-            await message.answer(REQUEST_EXAMPLES)
-            return
-        await message.answer(
-            f"Заявка принята: {CATEGORY_LABELS[lead.category]}. Статус: new."
-        )
-
-    @dispatcher.message(F.voice)
-    async def receive_voice(message: Message) -> None:
-        if message.voice.duration > 300:
-            await message.answer("Голосовое должно быть не длиннее 5 минут.")
-            return
-        if message.voice.file_size and message.voice.file_size > 20 * 1024 * 1024:
-            await message.answer("Файл слишком большой. Максимальный размер — 20 МиБ.")
-            return
-        await message.answer("🎧 Распознаю голосовое сообщение…")
-        try:
-            lead = await receive_lead.execute(
-                ReceiveLeadRequest(
-                    telegram_user_id=message.from_user.id,
-                    username=message.from_user.username,
-                    voice_file_id=message.voice.file_id,
-                )
-            )
-        except SpeechRecognitionUnavailable:
-            logger.exception("Speech recognition failed")
-            await message.answer(
-                "Распознавание временно недоступно. Можно отправить заявку текстом."
-            )
-            return
-        except SpeechRecognitionRejected as error:
-            answers = {
-                "unreadable_audio": (
-                    "Не удалось прочитать аудио. Запишите голосовое заново."
-                ),
-                "too_long": "Голосовое должно быть не длиннее 5 минут.",
-                "no_speech": "Не удалось найти речь в голосовом сообщении.",
-                "speech_too_short": (
-                    "Запись слишком короткая. Попробуйте записать фразу длиннее."
-                ),
-                "unsupported_language": (
-                    "Пока распознаются только русскоязычные сообщения."
-                ),
-            }
-            await message.answer(
-                answers.get(error.reason, "Не удалось распознать речь.")
-            )
-            return
-        if lead is None:
-            await message.answer(
-                "Речь распознана, но не понял, какая услуга нужна. " + REQUEST_EXAMPLES
-            )
-            return
-        await message.answer(
-            f"Заявка принята: {CATEGORY_LABELS[lead.category]}. Статус: new."
-        )
-
+    if reply_to_lead is not None:
+        dispatcher.include_router(lead_chat_router(reply_to_lead))
+    dispatcher.include_router(draft_router(receive_lead))
     return dispatcher
 
 
@@ -186,5 +119,8 @@ def _format_lead(lead: LeadDTO) -> str:
         source = f"🎙 Голосовое\nРасшифровка: {source}"
     return (
         f"#{lead.id[:8]} · {CATEGORY_LABELS[lead.category]} · {lead.status.value}\n"
-        f"@{lead.username or 'без username'}\n{source[:700]}"
+        f"@{lead.username or 'без username'}\n"
+        f"Описание: {(lead.description or lead.original_text)[:700]}\n"
+        f"Срок: {(lead.deadline or 'Не указан')[:200]}\n"
+        f"Бюджет: {(lead.budget or 'Не указан')[:200]}\n{source[:700]}"
     )

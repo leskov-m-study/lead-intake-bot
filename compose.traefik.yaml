@@ -1,0 +1,22 @@
+services:
+  admin:
+    ports: !reset []
+
+  traefik:
+    image: traefik:v3.8
+    command:
+      - --entrypoints.websecure.address=:443
+      - --providers.file.filename=/etc/traefik/routes.yaml
+      - --certificatesresolvers.letsencrypt.acme.tlschallenge=true
+      - --certificatesresolvers.letsencrypt.acme.storage=/acme/acme.json
+    environment:
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?Set ADMIN_DOMAIN to the public hostname}
+    ports:
+      - "443:443"
+    volumes:
+      - ./deploy/traefik/routes.yaml:/etc/traefik/routes.yaml:ro
+      - traefik-acme:/acme
+    restart: unless-stopped
+
+volumes:
+  traefik-acme:

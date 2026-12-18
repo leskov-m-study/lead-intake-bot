@@ -21,7 +21,86 @@
       {{ lead.created_at.strftime("%d.%m.%Y %H:%M") }} UTC
     </time>
   </div>
-  <p class="message">{{ lead.transcription or lead.original_text }}</p>
+  <p class="lead-assignee">
+    <strong>Ответственный:</strong> {{ lead.assignee_name or lead.assignee_id or "Не назначен" }}
+  </p>
+  <p class="message">{{ lead.description or lead.transcription or lead.original_text }}</p>
+  {% if lead.description is not none %}
+    <div class="lead-meta">
+      <span>Срок: {{ lead.deadline or "Не указан" }}</span>
+      <span>Бюджет: {{ lead.budget or "Не указан" }}</span>
+    </div>
+  {% endif %}
+  {% if lead.voice_file_id %}
+    {% if can_play_voice %}
+      <audio controls preload="none" src="{{ prefix }}/leads/{{ lead.id }}/voice"
+             aria-label="Исходное голосовое сообщение"></audio>
+    {% endif %}
+    {% if lead.transcription %}
+      <p class="message"><strong>Расшифровка:</strong> {{ lead.transcription }}</p>
+    {% endif %}
+  {% elif lead.description and lead.description != lead.original_text %}
+    <p class="message"><strong>Исходное сообщение:</strong> {{ lead.original_text }}</p>
+  {% endif %}
+  {% if attachments %}
+    <section class="lead-attachments{% if not viewing_chat %} lead-attachments--compact{% endif %}"
+             aria-labelledby="attachments-{{ lead.id }}">
+      <h4 id="attachments-{{ lead.id }}">Вложения</h4>
+      <ul role="list">
+        {% for file in attachments %}
+          {% set url = prefix ~ "/leads/" ~ lead.id ~ "/attachments/" ~ file.id %}
+          <li>
+            {% if file.media_type.startswith("image/") %}
+              <a class="attachment-preview" href="{{ url }}">
+                <img src="{{ url }}" alt="" loading="lazy">
+                <span>{{ file.name }}</span>
+              </a>
+            {% else %}
+              <details>
+                <summary>{{ file.name }}</summary>
+                <video src="{{ url }}" controls preload="none" playsinline
+                       aria-label="{{ file.name }}"></video>
+              </details>
+            {% endif %}
+            <a class="button button--secondary" href="{{ url }}?download=1" download>Скачать</a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+  {% if not viewing_chat %}
+    {% if can_view_chat %}
+      <a class="button button--secondary lead-chat-link"
+         href="{{ prefix }}/leads/{{ lead.id }}/chat">Открыть чат</a>
+    {% else %}
+      <a class="button button--secondary lead-chat-link"
+         href="{{ prefix }}/leads/{{ lead.id }}">Открыть заявку</a>
+    {% endif %}
+  {% endif %}
+  {% if can_claim and lead.assignee_id is none %}
+    <form class="claim-form" method="post" action="{{ prefix }}/leads/{{ lead.id }}/assignment">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="button button--primary" name="action" value="claim"
+              type="submit">Взять заявку</button>
+    </form>
+  {% endif %}
+  {% if transfer_targets %}
+    <form class="edit-form" method="post" action="{{ prefix }}/leads/{{ lead.id }}/assignment">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="expected_assignee_id" value="{{ lead.assignee_id }}">
+      <label>
+        Новый ответственный
+        <select name="manager_id" required>
+          <option value="" selected disabled>Выберите менеджера</option>
+          {% for manager in transfer_targets %}
+            <option value="{{ manager.telegram_user_id }}">{{ manager.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="button button--secondary" name="action" value="transfer"
+              type="submit">Передать заявку</button>
+    </form>
+  {% endif %}
   {% if can_edit %}
     <details class="lead-edit">
       <summary class="button button--secondary">Редактировать</summary>

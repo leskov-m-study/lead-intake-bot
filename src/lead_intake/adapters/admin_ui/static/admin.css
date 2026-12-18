@@ -319,7 +319,7 @@ button, summary { cursor: pointer; }
   content: "";
 }
 
-input, select, .button {
+input, select, textarea, .button {
   min-height: 2.6rem;
   padding: .5rem .75rem;
   border: 1px solid #d5d4e4;
@@ -371,6 +371,37 @@ input::placeholder { color: #65647d; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.lead-chat-link { margin: .25rem 0 .45rem; }
+.lead-attachments { margin: .85rem 0; overflow-wrap: anywhere; }
+.lead-attachments ul { padding: 0; list-style: none; }
+.lead-attachments li { margin: .45rem 0; }
+.lead-attachments summary { display: flex; align-items: center; gap: .55rem; cursor: pointer; }
+.lead-attachments img, .lead-attachments video { display: block; max-width: 100%; max-height: 28rem; margin: .5rem 0; }
+.lead-attachments--compact ul { display: flex; flex-wrap: wrap; gap: .75rem; }
+.lead-attachments--compact li { min-width: 0; max-width: 100%; }
+.lead-attachments--compact img, .lead-attachments--compact video { max-width: min(100%, 12rem); max-height: 9rem; }
+.attachment-preview { display: block; width: fit-content; margin-bottom: .35rem; }
+.lead-assignee { margin-top: .55rem; overflow-wrap: anywhere; }
+.claim-form { margin: .35rem 0 .55rem; }
+.assignment-filters { display: flex; flex-wrap: wrap; gap: .45rem; }
+.assignment-filters [aria-current="true"] { border-color: var(--accent); color: var(--accent); }
+.chat-panel { padding-block: 1.25rem; scroll-margin-top: 1rem; }
+.chat-history { display: grid; gap: .65rem; margin: .9rem 0; padding: 0; list-style: none; }
+.chat-entry {
+  min-width: 0;
+  padding: .65rem .85rem;
+  border: 1px solid var(--muted-border);
+  border-radius: .65rem;
+  background: var(--surface);
+}
+.chat-entry--mine { background: #f6f5fb; }
+.chat-entry .lead-meta { justify-content: space-between; }
+.chat-entry .message { margin: .45rem 0 0; }
+.chat-empty { margin: .7rem 0; color: var(--muted); }
+.chat-form { display: grid; gap: .55rem; margin-top: 1rem; }
+.chat-form label { font-size: .9rem; font-weight: 650; }
+.chat-form textarea { width: 100%; resize: vertical; }
 
 summary::-webkit-details-marker { display: none; }
 summary::marker { content: ""; }

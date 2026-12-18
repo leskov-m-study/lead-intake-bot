@@ -63,7 +63,12 @@ def test_telegram_login(monkeypatch, failure, target):
             LeadDTO.from_entity(guest_lead),
             LeadDTO.from_entity(replace(guest_lead, id="finished", status=Status.DONE)),
         ]
-        list_leads = AsyncMock(return_value=guest_leads if failure == "guest" else [])
+        assigned = replace(guest_lead, assignee_id=OTHER_ID)
+        role_leads = {
+            "guest": guest_leads,
+            "manager": [LeadDTO.from_entity(assigned)],
+        }
+        list_leads = AsyncMock(return_value=role_leads.get(failure, []))
         edit_lead = AsyncMock(return_value=True)
         monkeypatch.setattr(ListLeads, "execute", list_leads)
         monkeypatch.setattr(EditLead, "execute", edit_lead)
@@ -92,7 +97,12 @@ def test_telegram_login(monkeypatch, failure, target):
 
         @asynccontextmanager
         async def uow(_database_url):
-            yield SimpleNamespace(users=users, commit=AsyncMock())
+            yield SimpleNamespace(
+                users=users,
+                leads=SimpleNamespace(get=AsyncMock(return_value=assigned)),
+                attachments=SimpleNamespace(list_leads=AsyncMock(return_value={})),
+                commit=AsyncMock(),
+            )
 
         monkeypatch.setattr(admin, "PostgresUnitOfWork", uow)
         exchanges = []
@@ -206,7 +216,9 @@ def test_telegram_login(monkeypatch, failure, target):
                     else:
                         list_leads.assert_awaited_once_with()
                     if failure == "manager":
-                        assert "<strong>" not in html
+                        assert re.findall(r"<strong>(\d+)</strong>", html) == [
+                            "1", "1", "0", "0", "0",
+                        ]
                         csrf = re.search(r'name="csrf" value="([^"]+)"', html)[1]
                         response = await client.post(
                             EDIT_PATH,

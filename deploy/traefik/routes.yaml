@@ -1,0 +1,14 @@
+http:
+  routers:
+    admin:
+      rule: 'Host(`{{ env "ADMIN_DOMAIN" }}`)'
+      entryPoints:
+        - websecure
+      service: admin
+      tls:
+        certResolver: letsencrypt
+  services:
+    admin:
+      loadBalancer:
+        servers:
+          - url: http://admin:8080

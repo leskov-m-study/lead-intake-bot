@@ -60,6 +60,7 @@ services:
     command: ["python", "-m", "lead_intake.adapters.admin"]
     environment:
       <<: *postgres-client
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set TELEGRAM_BOT_TOKEN in .env}
       WEB_TELEGRAM_CLIENT_ID: ${WEB_TELEGRAM_CLIENT_ID:-}
       WEB_TELEGRAM_CLIENT_SECRET: ${WEB_TELEGRAM_CLIENT_SECRET:-}
       WEB_TELEGRAM_REDIRECT_URI: ${WEB_TELEGRAM_REDIRECT_URI:-}

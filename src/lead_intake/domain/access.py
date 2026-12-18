@@ -21,3 +21,10 @@ class User:
     telegram_user_id: int
     username: str | None
     roles: frozenset[Role]
+    display_name: str | None = None
+
+    @property
+    def label(self) -> str:
+        return self.display_name or (
+            f"@{self.username}" if self.username else str(self.telegram_user_id)
+        )

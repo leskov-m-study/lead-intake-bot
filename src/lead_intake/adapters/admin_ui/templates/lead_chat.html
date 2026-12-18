@@ -1,0 +1,67 @@
+{% extends "dashboard.html" %}
+
+{% block title %}Заявка #{{ lead.id[:8] }}{% endblock %}
+
+{% block workspace %}
+<main class="dashboard">
+  <header class="page-heading">
+    <a class="button button--secondary" href="{{ prefix or '/' }}">К списку заявок</a>
+    <h1>Заявка #{{ lead.id[:8] }}</h1>
+  </header>
+
+  {% if assignment_result == "saved" %}
+    <p class="notice notice--success" role="status">Ответственный назначен.</p>
+  {% elif assignment_result == "conflict" %}
+    <p class="notice notice--warning" role="status">
+      Заявка уже изменилась. Актуальный ответственный указан в карточке.
+    </p>
+  {% endif %}
+
+  <section class="queue queue-list" aria-label="Детали заявки">
+    {% set viewing_chat = true %}
+    {% include "lead_card.html" %}
+  </section>
+
+  {% if show_chat %}
+  <section class="queue queue-list chat-panel" id="chat" aria-labelledby="chat-title">
+    <h2 id="chat-title">Переписка</h2>
+    {% if messages %}
+      <ol class="chat-history" role="list">
+        {% for item in messages %}
+          <li class="chat-entry{% if item.author_id == viewer_id %} chat-entry--mine{% endif %}">
+            <header class="lead-meta">
+              <strong>{{ roles[item.author_role] }}{% if item.author_username %} @{{ item.author_username }}{% endif %}{% if item.author_id == viewer_id %} (вы){% endif %}</strong>
+              <time datetime="{{ item.created_at.isoformat() }}">{{ item.created_at.strftime("%d.%m.%Y %H:%M") }} UTC</time>
+            </header>
+            <p class="message">{{ item.body }}</p>
+            {% if item.delivery_failed %}
+              <p class="notice notice--warning">Не удалось доставить в Telegram.</p>
+            {% endif %}
+          </li>
+        {% endfor %}
+      </ol>
+    {% else %}
+      <p class="chat-empty">Сообщений пока нет.</p>
+    {% endif %}
+    {% if invalid %}
+      <p class="notice notice--warning" role="alert">
+        Введите сообщение длиной от 1 до {{ max_message_length }} символов.
+      </p>
+    {% endif %}
+    {% if delivery_enabled %}
+    <form class="chat-form" method="post" enctype="multipart/form-data"
+          action="{{ prefix }}/leads/{{ lead.id }}/chat">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="request_id" value="{{ request_id }}">
+      <label for="chat-body">Сообщение</label>
+      <textarea id="chat-body" name="body" rows="3" maxlength="{{ max_message_length }}"
+                required></textarea>
+      <button class="button button--primary" type="submit">Отправить в Telegram</button>
+    </form>
+    {% else %}
+      <p class="notice notice--warning">Отправка в Telegram недоступна.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+</main>
+{% endblock %}
