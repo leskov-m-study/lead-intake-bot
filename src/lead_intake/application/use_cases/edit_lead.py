@@ -20,10 +20,13 @@ class EditLead:
         status: Status,
         previous_category: Category,
         previous_status: Status,
+        *,
+        required_assignee_id: int | None = None,
     ) -> bool:
         async with self._uow_factory() as uow:
             lead = await uow.leads.update_details(
-                lead_id, category, status, previous_category, previous_status
+                lead_id, category, status, previous_category, previous_status,
+                required_assignee_id=required_assignee_id,
             )
             if lead is None:
                 return False

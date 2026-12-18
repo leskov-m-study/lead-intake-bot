@@ -9,7 +9,9 @@ from lead_intake.domain.lead_draft import LeadDraft
 
 class LeadRepository(Protocol):
     async def add(self, lead: Lead) -> None: ...
-    async def get(self, lead_id: str) -> Lead | None: ...
+    async def get(
+        self, lead_id: str, *, for_update: bool = False
+    ) -> Lead | None: ...
     async def list(
         self, status: Status | None = None, *, telegram_user_id: int | None = None
     ) -> list[Lead]: ...
@@ -20,6 +22,8 @@ class LeadRepository(Protocol):
         status: Status,
         previous_category: Category,
         previous_status: Status,
+        *,
+        required_assignee_id: int | None = None,
     ) -> Lead | None: ...
     async def set_status(
         self, lead_id: str, status: Status

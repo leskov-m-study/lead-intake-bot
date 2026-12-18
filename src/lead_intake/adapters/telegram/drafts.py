@@ -16,6 +16,7 @@ from lead_intake.adapters.telegram.attachments import (
     AttachmentRejected,
     download_attachment,
 )
+from lead_intake.adapters.telegram.status_notifications import NOTIFIED_STATUSES
 from lead_intake.application.dto.receive_lead import ReceiveLeadRequest
 from lead_intake.application.transcription_errors import (
     SpeechRecognitionRejected,
@@ -320,11 +321,13 @@ def draft_router(receive_lead: ReceiveLead) -> Router:
         if action == "send":
             lead = await receive_lead.confirm(chat_id, user_id, token)
             await query.answer()
-            await message.answer(
-                f"Заявка №{lead.id[:8]} принята. Статус: Новая."
-                if lead
-                else STALE_REPLY
-            )
+            if lead is None:
+                await message.answer(STALE_REPLY)
+            else:
+                status_label = NOTIFIED_STATUSES.get(lead.status, "Новая")
+                await message.answer(
+                    f"Заявка №{lead.id[:8]} принята. Статус: {status_label}."
+                )
             return
         draft = await receive_lead.current(chat_id, user_id)
         if draft is None or draft.token != token:

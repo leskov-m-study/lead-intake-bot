@@ -37,14 +37,14 @@
       <a class="stat stat--all" href="{{ dashboard_url }}{% if query or assignment %}?{{ {'q': query, 'assignment': assignment}|urlencode }}{% endif %}"
          {% if not selected_status %}aria-current="true"{% endif %}>
         <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>Все заявки</span>
-        {% if show_status_counts %}<strong>{{ total }}</strong>{% endif %}
+        <strong>{{ total }}</strong>
       </a>
       {% for status, label in statuses.items() %}
         <a class="stat status--{{ status.value }}"
            href="{{ dashboard_url }}?{{ {'status': status.value, 'q': query, 'assignment': assignment}|urlencode }}"
            {% if selected_status == status.value %}aria-current="true"{% endif %}>
           <span class="stat-label"><span class="status-dot" aria-hidden="true"></span>{{ label }}</span>
-          {% if show_status_counts %}<strong>{{ counts[status] }}</strong>{% endif %}
+          <strong>{{ counts[status] }}</strong>
         </a>
       {% endfor %}
     </nav>
@@ -89,7 +89,7 @@
       <header class="queue-header">
         <div class="queue-title">
           <h2 id="queue-title">Список заявок</h2>
-          {% if show_status_counts %}<span class="count">{{ leads|length }}</span>{% endif %}
+          <span class="count">{{ leads|length }}</span>
         </div>
         <form class="search" method="get" action="{{ dashboard_url }}" role="search">
           {% if selected_status %}<input type="hidden" name="status" value="{{ selected_status }}">{% endif %}
@@ -106,6 +106,8 @@
       <div class="queue-list">
         {% for lead in leads %}
           {% set attachments = attachments_by_lead.get(lead.id, []) %}
+          {% set can_edit = lead.id in workable_leads %}
+          {% set can_view_chat = can_edit %}
           {% include "lead_card.html" %}
         {% else %}
           <div class="empty">

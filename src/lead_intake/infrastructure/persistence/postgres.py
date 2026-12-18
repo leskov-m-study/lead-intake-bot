@@ -47,10 +47,11 @@ class PostgresLeadRepository:
             lead.budget,
         )
 
-    async def get(self, lead_id: str) -> Lead | None:
-        row = await self._connection.fetchrow(
-            LEAD_WITH_ASSIGNEE + " WHERE leads.id=$1", lead_id
-        )
+    async def get(self, lead_id: str, *, for_update: bool = False) -> Lead | None:
+        query = LEAD_WITH_ASSIGNEE + " WHERE leads.id=$1"
+        if for_update:
+            query += " FOR UPDATE OF leads"
+        row = await self._connection.fetchrow(query, lead_id)
         return self._lead(row) if row else None
 
     async def list(
@@ -88,16 +89,20 @@ class PostgresLeadRepository:
         status: Status,
         previous_category: Category,
         previous_status: Status,
+        *,
+        required_assignee_id: int | None = None,
     ) -> Lead | None:
         row = await self._connection.fetchrow(
             """UPDATE leads SET category=$1, status=$2
             WHERE id=$3 AND category=$4 AND status=$5
+              AND ($6::bigint IS NULL OR assignee_id=$6)
             RETURNING *""",
             category.value,
             status.value,
             lead_id,
             previous_category.value,
             previous_status.value,
+            required_assignee_id,
         )
         return self._lead(row) if row else None
 

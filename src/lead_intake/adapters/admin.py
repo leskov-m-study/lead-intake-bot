@@ -66,7 +66,7 @@ CHAT_ROLES = {
 }
 ASSIGNMENT_FILTERS = {
     "": "Все заявки",
-    "mine": "Мои заявки",
+    "mine": "Назначенные мне",
     "unassigned": "Без ответственного",
 }
 UI_DIRECTORY = Path(__file__).with_name("admin_ui")
@@ -157,6 +157,30 @@ def daily_lead_counts(leads: list[LeadDTO], today: date) -> list[tuple[date, int
     return list(counts.items())
 
 
+def can_work_on_lead(
+    lead: Lead | LeadDTO, user_id: int, permissions: frozenset[Permission]
+) -> bool:
+    return Permission.EDIT_LEADS in permissions and (
+        Permission.MANAGE_USERS in permissions or lead.assignee_id == user_id
+    )
+
+
+def can_see_lead(
+    lead: Lead | LeadDTO,
+    user_id: int,
+    permissions: frozenset[Permission],
+    *,
+    include_unassigned: bool = False,
+) -> bool:
+    if Permission.READ_LEADS in permissions and (
+        Permission.MANAGE_USERS in permissions
+        or lead.assignee_id == user_id
+        or (include_unassigned and lead.assignee_id is None)
+    ):
+        return True
+    return Permission.READ_OWN_LEADS in permissions and lead.telegram_user_id == user_id
+
+
 def create_app(
     database_url: str | None,
     *,
@@ -190,16 +214,16 @@ def create_app(
             return await uow.users.permissions(current.telegram_user_id)
 
     async def visible_lead(
-        uow: PostgresUnitOfWork, request: web.Request, current: AdminSession
+        uow: PostgresUnitOfWork,
+        request: web.Request,
+        current: AdminSession,
+        *,
+        for_update: bool = False,
     ) -> tuple[Lead, frozenset[Permission]]:
         permissions = await uow.users.permissions(current.telegram_user_id)
-        lead = await uow.leads.get(request.match_info["lead_id"])
-        if lead is None or (
-            Permission.READ_LEADS not in permissions
-            and (
-                Permission.READ_OWN_LEADS not in permissions
-                or lead.telegram_user_id != current.telegram_user_id
-            )
+        lead = await uow.leads.get(request.match_info["lead_id"], for_update=for_update)
+        if lead is None or not can_see_lead(
+            lead, current.telegram_user_id, permissions, include_unassigned=True
         ):
             raise web.HTTPNotFound()
         return lead, permissions
@@ -236,8 +260,8 @@ def create_app(
                 )
             return page("login.html", telegram_error=request.query.get("error"))
         permissions = await session_permissions(current)
-        can_read_all_leads = Permission.READ_LEADS in permissions
-        if can_read_all_leads:
+        can_read_queue = Permission.READ_LEADS in permissions
+        if can_read_queue:
             leads = await list_leads.execute()
         elif Permission.READ_OWN_LEADS in permissions:
             leads = await list_leads.execute(telegram_user_id=current.telegram_user_id)
@@ -251,15 +275,21 @@ def create_app(
                 response.del_cookie(COOKIE)
             raise response
         can_read_metrics = Permission.READ_METRICS in permissions
-        show_status_counts = can_read_metrics or not can_read_all_leads
         daily_activity = (
             daily_lead_counts(leads, datetime.now(UTC).date())
             if can_read_metrics
             else []
         )
         assignment = request.query.get("assignment", "")
-        if not can_read_all_leads or assignment not in ASSIGNMENT_FILTERS:
+        if not can_read_queue or assignment not in ASSIGNMENT_FILTERS:
             assignment = ""
+        leads = [
+            lead for lead in leads
+            if can_see_lead(
+                lead, current.telegram_user_id, permissions,
+                include_unassigned=assignment == "unassigned",
+            )
+        ]
         if assignment == "mine":
             leads = [
                 lead for lead in leads if lead.assignee_id == current.telegram_user_id
@@ -271,10 +301,9 @@ def create_app(
         if selected_status not in STATUSES:
             selected_status = ""
         search_term = query.casefold()
-        matches = [
+        search_matches = [
             lead for lead in leads
-            if (not selected_status or lead.status == selected_status)
-            and search_term in " ".join((
+            if search_term in " ".join((
                 f"#{lead.id}",
                 f"@{lead.username}" if lead.username else "",
                 str(lead.telegram_user_id),
@@ -285,6 +314,10 @@ def create_app(
                 lead.assignee_name or "",
                 CATEGORIES[lead.category],
             )).casefold()
+        ]
+        matches = [
+            lead for lead in search_matches
+            if not selected_status or lead.status == selected_status
         ]
         attachments_by_lead = {}
         if matches:
@@ -298,27 +331,24 @@ def create_app(
             mini_app=mini_app,
             leads=matches,
             attachments_by_lead=attachments_by_lead,
-            total=len(leads) if show_status_counts else None,
-            counts=(
-                Counter(lead.status for lead in leads) if show_status_counts else None
-            ),
+            total=len(search_matches),
+            counts=Counter(lead.status for lead in search_matches),
+            workable_leads={
+                lead.id for lead in matches
+                if can_work_on_lead(lead, current.telegram_user_id, permissions)
+            },
             selected_status=selected_status,
             assignment=assignment,
-            assignment_filters=ASSIGNMENT_FILTERS if can_read_all_leads else {},
+            assignment_filters=ASSIGNMENT_FILTERS if can_read_queue else {},
             query=query,
             categories=CATEGORIES,
             statuses=STATUSES,
             csrf=current.csrf,
-            can_edit=Permission.EDIT_LEADS in permissions,
-            can_view_chat=(
-                can_read_all_leads and Permission.EDIT_LEADS in permissions
-            ),
             can_claim=(
                 Permission.EDIT_LEADS in permissions
                 and Permission.MANAGE_USERS not in permissions
             ),
             can_read_metrics=can_read_metrics,
-            show_status_counts=show_status_counts,
             daily_activity=daily_activity,
             activity_scale=max((count for _, count in daily_activity), default=0) or 1,
             can_manage_users=Permission.MANAGE_USERS in permissions,
@@ -416,10 +446,14 @@ def create_app(
 
     async def save(request: web.Request) -> web.Response:
         current = require_session(request)
-        if Permission.EDIT_LEADS not in await session_permissions(current):
-            raise web.HTTPForbidden()
         data = await form(request, current)
-        lead_id = request.match_info["lead_id"]
+        async with uow_factory() as uow:
+            lead, permissions = await visible_lead(uow, request, current)
+            if not can_work_on_lead(lead, current.telegram_user_id, permissions):
+                raise web.HTTPForbidden()
+        required_assignee_id = (
+            None if Permission.MANAGE_USERS in permissions else current.telegram_user_id
+        )
         try:
             category = Category(data["category"])
             status = Status(data["status"])
@@ -428,14 +462,15 @@ def create_app(
         except (KeyError, ValueError):
             raise web.HTTPBadRequest(text="Некорректные данные заявки") from None
         updated = await edit_lead.execute(
-            lead_id, category, status, previous_category, previous_status
+            lead.id, category, status, previous_category, previous_status,
+            required_assignee_id=required_assignee_id,
         )
         notice = "saved" if updated else "conflict"
         if is_mini_app(request):
-            response = web.HTTPSeeOther(f"{MINI_APP_PATH}#{lead_id}")
+            response = web.HTTPSeeOther(f"{MINI_APP_PATH}#{lead.id}")
             set_mini_cookie(response, MINI_NOTICE_COOKIE, notice, 60)
             raise response
-        response = web.HTTPSeeOther(f"/#{lead_id}")
+        response = web.HTTPSeeOther(f"/#{lead.id}")
         response.set_cookie(
             NOTICE_COOKIE,
             notice,
@@ -541,8 +576,8 @@ def create_app(
         current = require_session(request)
         async with uow_factory() as uow:
             lead, permissions = await visible_lead(uow, request, current)
-            can_edit = Permission.EDIT_LEADS in permissions
-            can_view_chat = Permission.READ_LEADS in permissions and can_edit
+            can_edit = can_work_on_lead(lead, current.telegram_user_id, permissions)
+            can_view_chat = can_edit
             if show_chat and not can_view_chat:
                 raise web.HTTPForbidden()
             messages = await uow.lead_messages.list(lead.id) if show_chat else []
@@ -572,7 +607,7 @@ def create_app(
             statuses=STATUSES,
             can_play_voice=bool(telegram_bot_token),
             can_manage_users=can_manage_users,
-            can_claim=can_edit and not can_manage_users,
+            can_claim=Permission.EDIT_LEADS in permissions and not can_manage_users,
             transfer_targets=[
                 manager
                 for manager in managers
@@ -625,6 +660,13 @@ def create_app(
             if updated:
                 await uow.commit()
         prefix = MINI_APP_PATH if is_mini_app(request) else ""
+        if Permission.MANAGE_USERS not in permissions and (
+            action == "transfer" or not updated
+        ):
+            target = prefix or "/"
+            if action == "claim":
+                target += "?assignment=unassigned"
+            raise web.HTTPSeeOther(target)
         result = "saved" if updated else "conflict"
         raise web.HTTPSeeOther(
             f"{prefix}/leads/{lead.id}/chat?assignment_result={result}"
@@ -636,8 +678,10 @@ def create_app(
         raw_body = data.get("body")
         body = raw_body.strip() if isinstance(raw_body, str) else ""
         async with uow_factory() as uow:
-            lead, permissions = await visible_lead(uow, request, current)
-            if not {Permission.READ_LEADS, Permission.EDIT_LEADS} <= permissions:
+            lead, permissions = await visible_lead(
+                uow, request, current, for_update=True
+            )
+            if not can_work_on_lead(lead, current.telegram_user_id, permissions):
                 raise web.HTTPForbidden()
             if notification_bot is None:
                 raise web.HTTPServiceUnavailable(text="Отправка в Telegram недоступна")

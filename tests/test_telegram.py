@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -217,6 +218,12 @@ def test_complete_details_show_card_and_confirm_only_once(telegram):
     uow.leads.add.assert_awaited_once()
     transcriber.transcribe.assert_not_awaited()
     assert f"Заявка №{lead.id[:8]} принята" in answer.call_args.args[0]
+
+    uow.leads.get.return_value = None
+    uow.leads.get.side_effect = lambda _: replace(lead, status=Status.DONE)
+    send(action=token)
+    assert "Статус: Готово." in answer.call_args.args[0]
+    uow.leads.add.assert_awaited_once()
 
 
 def test_asks_only_missing_and_allows_skips(telegram):
